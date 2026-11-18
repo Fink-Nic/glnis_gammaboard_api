@@ -103,6 +103,8 @@ status and differentiable probabilities of the saved generated samples.
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `normalize_across_training_steps` | boolean | `false` | Use accumulated integration estimates instead of just the current window's normalization |
+| `stratified` | boolean | `false` | Compute separate objectives for the declared stratum axes, then combine them |
+| `stratum_weights` | `variance`, `mass`, or `uniform` | `variance` | Multiply each stratum's batch fraction by its accumulated absolute-weight variance, absolute-weight mean, or one |
 | `threshold` | positive finite number or Python `None` | `None` | Apply an arcsinh soft clip to normalized importance ratios in KL objectives |
 
 `variance` does not accept `threshold`. All-zero windows advance training with

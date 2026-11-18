@@ -42,7 +42,7 @@
 # retains these estimates, precision statistics and replayable maximum points.
 
 [cli_settings.state]
-folder = "./gammaboard_states/epem_a_ttxh/NNLO/GL638/state"
+folder = "./states/gammaboard_nis/epem_a_ttxh/NNLO/GL638/state"
 
 [cli_settings.global.generation]
 explicit_orientation_sum_only = true

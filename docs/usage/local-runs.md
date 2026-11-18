@@ -50,6 +50,12 @@ Integrands must support concurrent read-only evaluation. A fresh local training
 run starts at a training-step boundary; use the sampler's recovery API when
 resuming a partially filled window.
 
+After the final training window, the runner asks the orchestrator to enter
+inference. If `sampler.save_path` is configured, it prepares and acknowledges the
+final checkpoint first. Without a destination it releases the training buffers
+directly and does not serialize a model. The public sampler API does not expose
+the orchestrator's `training_samples_remaining()` method.
+
 ## Direct sampler API
 
 For full control, evaluate the returned public coordinates yourself:
@@ -81,6 +87,8 @@ Inputs use public coordinates and exclude hidden mapping channels. A PDF without
 an analytic implementation raises `NotImplementedError` at the aggregator layer.
 
 `metadata = run.snapshot("checkpoints/sampler.pt")` saves the proposal and training
-state. `SamplerAggregator.from_snapshot(metadata, run_config)` restores the
+state and acknowledges the prepared file before returning. Metadata references
+the current `orchestrator_snapshot.destination` field.
+`SamplerAggregator.from_snapshot(metadata, run_config)` restores the
 integrand/aggregator settings around that sampler. For exact sampler recovery,
 runtime overrides, and fresh stages, see [checkpoints and stages](../implementation/checkpoints-and-stages.md).

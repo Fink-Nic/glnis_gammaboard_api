@@ -132,6 +132,7 @@ def test_build_phase_refuses_to_run_without_slurm(deployment, monkeypatch):
         module.run_build(record)
 
 
+@pytest.mark.process
 def test_importing_entrypoints_does_not_patch_the_process_environment():
     completed = subprocess.run([sys.executable, "-c", '''
 import ctypes.util

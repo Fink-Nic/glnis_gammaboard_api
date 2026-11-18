@@ -109,7 +109,7 @@ class SamplerAggregator:
         initialization = dict(configuration.sampler)
         # A comparison may save to a different location from sampler.save_path.
         # Keep subsequent checkpoints attached to the file actually restored.
-        initialization["save_path"] = snapshot["orchestrator_snapshot"]["save_path"]
+        initialization["save_path"] = snapshot["orchestrator_snapshot"]["destination"]
         sampler = GammaBoardSampler.from_snapshot(
             snapshot=snapshot,
             domain=RectangularDomain(tuple(integrand.discrete_cardinalities), integrand.continuous_dims),
@@ -206,8 +206,11 @@ class SamplerAggregator:
         cfg.save_path = str(Path(destination).expanduser().resolve())
         try:
             metadata = save()
-            if not isinstance(metadata, dict) or not metadata.get("orchestrator_snapshot", {}).get("save_path"):
+            if not isinstance(metadata, dict) or not metadata.get("orchestrator_snapshot", {}).get("destination"):
                 raise RuntimeError("sampler.snapshot() did not create a checkpoint")
+            commit = getattr(self.sampler, "checkpoint_committed", None)
+            if commit is not None:
+                commit(snapshot=metadata)
             return metadata
         finally:
             cfg.save_path = previous
@@ -250,7 +253,7 @@ class SamplerAggregator:
             if mode in {"train", "train_then_infer"}:
                 await self._train()
             if mode in {"infer", "train_then_infer"}:
-                if await self._call_sampler(self.sampler.training_samples_remaining) is not None:
+                if await self._call_sampler(self._training_remaining) is not None:
                     raise ValueError("Inference requires completed training (or sampler.training_steps = 0)")
                 await self._infer(budget)
             self.accumulator.finalise()
@@ -278,6 +281,21 @@ class SamplerAggregator:
         task = asyncio.create_task(coroutine)
         self._tasks.add(task)
         return task
+
+    def _training_remaining(self):
+        """Ask the training owner, finalizing a completed local run if necessary."""
+        owner = getattr(self.sampler, "orchestrator", self.sampler)
+        if getattr(getattr(owner, "training_status", None), "inference", False):
+            return None
+        remaining = owner.training_samples_remaining()
+        if remaining is GenerationStatus.FINISHED:
+            if getattr(getattr(self.sampler, "cfg", None), "save_path", None) is not None:
+                metadata = self.sampler.snapshot()
+                self.sampler.checkpoint_committed(snapshot=metadata)
+            else:
+                owner.enter_inference()
+            return None
+        return remaining
 
     async def _generate(self, limit: int) -> tuple[SampleBatch | GenerationStatus, np.ndarray | None, float]:
         start = perf_counter()
@@ -326,7 +344,7 @@ class SamplerAggregator:
 
     async def _train(self) -> None:
         while True:
-            remaining = await self._call_sampler(self.sampler.training_samples_remaining)
+            remaining = await self._call_sampler(self._training_remaining)
             if remaining is None:
                 return
             if type(remaining) is not int or remaining <= 0:
@@ -373,7 +391,7 @@ class SamplerAggregator:
                 else:
                     step_accumulator.combine_with(accumulator)
 
-            next_remaining = await self._call_sampler(self.sampler.training_samples_remaining)
+            next_remaining = await self._call_sampler(self._training_remaining)
             if next_remaining == 0:
                 raise RuntimeError("Sampler did not complete its training step after receiving all feedback")
             step_accumulator.finalise()

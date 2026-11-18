@@ -52,19 +52,44 @@ The command includes the deployment submission/publication checks in
 `tests/test_deployment.py`. Run focused tests during development;
 use the full suite for changes spanning sampler contracts.
 
+Pytest collects `test_*.py` under `tests/`. The manual Gaussian scripts, API
+checker, and benchmarks are run explicitly. Empty parametrizations fail during
+collection instead of silently removing coverage. Shared fixtures seed PyTorch,
+restore its caller-owned runtime settings and RNG, and reset compiler caches only
+for tests marked `compile`.
+
+The default command runs every group. For a shorter iteration without compiler,
+external-process, or optional-native checks, add:
+
+```bash
+.venv/bin/python -m pytest -q -m 'not compile and not process and not native'
+```
+
+Use `-m compile`, `-m process`, or `-m native` to select those groups. The
+`compile` group uses cheap eager-backend graph capture by default; it does not
+imply CUDA or Inductor validation. Process tests retain real interpreter/build
+boundaries where isolation is part of the contract. Optional-native tests skip
+only for unavailable dependencies or missing state inputs; errors from an
+installed backend still fail.
+
 | Change area | Useful tests |
 | --- | --- |
 | Public generation, domains, feedback, masses | [test_gammaboard_sampler.py](../tests/test_gammaboard_sampler.py) |
 | Conditioning and sample/probability identities | [test_flow_modules.py](../tests/test_flow_modules.py) |
+| Spline boundaries, invertibility, and Jacobians | [test_spline_transform.py](../tests/test_spline_transform.py) |
 | Mapping geometry, partitions, raw feedback, PDFs | [test_mapped_sampler.py](../tests/test_mapped_sampler.py), [test_layered_mapping.py](../tests/test_layered_mapping.py) |
 | Loss gradients and kind-selected components | [test_losses_and_schedulers.py](../tests/test_losses_and_schedulers.py) |
-| Interrupted restore and fresh stages | [test_sampler_checkpoints.py](../tests/test_sampler_checkpoints.py) |
+| Interrupted restore and snapshot schema | [test_sampler_checkpoints.py](../tests/test_sampler_checkpoints.py) |
+| Fresh stages and proposal-only loading | [test_sampler_stages.py](../tests/test_sampler_stages.py) |
+| Checkpoint publication and one artifact per stage | [test_checkpoint_commit_protocol.py](../tests/test_checkpoint_commit_protocol.py) |
+| Training-buffer ownership and exact stratified statistics | [test_training_status.py](../tests/test_training_status.py) |
+| Sign-stratified Sine loss comparison | [test_stratified_loss_smoke.py](../tests/test_stratified_loss_smoke.py) |
 | Local configuration and execution | [test_aggregator_config.py](../tests/test_aggregator_config.py), [test_sampler_aggregator.py](../tests/test_sampler_aggregator.py) |
 | Comparison/slice behavior | [test_sampler_comparison.py](../tests/test_sampler_comparison.py), [test_slice_plots.py](../tests/test_slice_plots.py) |
 | Optional-backend isolation and packaging | [test_optional_backends.py](../tests/test_optional_backends.py), [test_optional_packaging.py](../tests/test_optional_packaging.py) |
 
 The manual [Gaussian example](../tests/gaussian_test.py) and
-[mapped Gaussian example](../tests/gaussian_test_glnis_mapping.py) remain useful
+[mapped Gaussian example](../tests/gaussian_test_with_mapping.py) remain useful
 smoke runs. They write `saved_state.pkl` and `snapshot.json` in their current
 working directory and may reuse `prepared_state.pkl`. Run them in temporary
 working directories with the checkout environment's Python to avoid touching
@@ -74,6 +99,61 @@ Tests should exercise probability identities after parameters have changed,
 not only the initially uniform proposal. Keep test artifacts in temporary paths.
 Report optional skips and the device/precision actually exercised; a CPU run
 is not CUDA validation.
+
+GammaBoard run/task-card syntax, replacement expansion, campaign wiring, and
+task schemas belong to GammaBoard's validator. Use `gammaboard run validate CARD`
+in that installation; `--probe` additionally launches the configured runtimes.
+This suite does not reproduce that parser or require particular example paths,
+GPU choices, campaign sizes, or sample budgets. Sampler configuration tables and
+their routing into the public adapter are covered directly by
+[test_aggregator_config.py](../tests/test_aggregator_config.py). The standalone
+checker below covers the process API.
+
+## GammaBoard API functionality checker
+
+Run the standalone checker from the repository root:
+
+```bash
+.venv/bin/python tests/check_gammaboard_api.py
+# Only native callbacks, for quick iteration:
+.venv/bin/python tests/check_gammaboard_api.py --mode native
+# Fresh processes throughout, including recovery across interpreter boundaries:
+.venv/bin/python tests/check_gammaboard_api.py --mode process --time-limit 600
+```
+
+The [checker](../tests/check_gammaboard_api.py) imports GammaBoard's
+`process_api/check_sampler.py` and `check_common.py` from the sibling
+`../gammaboard` checkout. Use `--gammaboard /path/to/gammaboard` for another location.
+It runs the reference generation/bounds, feedback ordering, snapshot recovery,
+commit notification, PDF/mass, diagnostics/output, stage, extra-domain and
+toy-integral checks, and prints the reference pass/fail/skip/inconclusive summary.
+No server or database is required, and all sampler artifacts use temporary paths.
+`--profile training` or `--profile inference` selects a single profile; the default
+tests both. Additional reference options such as `--feedback signed`, `--init-args`
+and replay tolerances are forwarded.
+
+Default hybrid mode launches the real `python -u -m run_sampler` entry point once,
+checking generation, feedback, checkpoint publication and shutdown. It then
+imports PyTorch and `GammaBoardSampler` once and constructs a new native sampler
+for every remaining scenario. The SDK's callback dispatcher and JSON/binary
+serialization are still exercised, and caller RNG states are restored between
+instances. Native checks do not establish process isolation or enforce per-RPC
+timeouts. Use full process mode to exercise those properties. The measured default
+hybrid run completed in about 32 seconds on the development host; one native
+runtime import took about 4 seconds. Full process mode repeats those imports and
+process teardown for every worker.
+
+Feedback uses raw evaluator values. Stage tests pass top-level `load_path`, a
+separate `save_path`, and acknowledge the prepared stage snapshot before replay;
+a separate check covers proposal-only construction using `load_path`. The
+reference tests that deliberately omit commit notices still omit them, so any
+recovery-policy mismatch remains visible as a failure. `persisted_output=None`,
+unsupported ragged shapes and unobserved statuses remain explicit skips or
+inconclusive results. Exit codes are 0 for success, 1 for failed checks, 2 for
+setup/inconclusive required checks, and 130 for interruption.
+
+The checker's own isolation and result-reporting regressions are in
+[test_gammaboard_api_checker.py](../tests/test_gammaboard_api_checker.py).
 
 For performance experiments, [benchmarks/torch_compile.py](../benchmarks/torch_compile.py)
 compares eager and compiled sampling, probabilities, and training paths. Read

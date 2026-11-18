@@ -235,12 +235,12 @@ def test_forward_and_backward_transforms(
             atol=float(expected.get("round_trip_atol", 1.0e-10)),
         )
         np.testing.assert_allclose(
-            backward_jacobian * forward_output[1],
+            backward_jacobian * forward_output[1], # type: ignore[index]
             np.ones(n_points),
             rtol=float(expected.get("round_trip_rtol", 1.0e-10)),
             atol=float(expected.get("round_trip_atol", 1.0e-10)),
         )
-        np.testing.assert_allclose(backward_weight * forward_output[2], 1., rtol=1e-9, atol=1e-9)
+        np.testing.assert_allclose(backward_weight * forward_output[2], 1., rtol=1e-9, atol=1e-9) # type: ignore[index]
 
 
 def test_discrete_prior_autoregressive_sampling(

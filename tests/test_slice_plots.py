@@ -87,7 +87,10 @@ def test_recovered_slices_skip_incompatible_samplers_and_never_sample(comparison
     points, shape = _geometry(plane)
     for label in ("small", "large"):
         restored = comparison.restore_aggregator(label, use_gpu=False)
-        expected = restored.pdf(np.zeros((len(points), 0), dtype=np.int64), points)
+        # Match the slice batching: different GEMM batch shapes can change the
+        # last bit, independently of whether checkpoint recovery is exact.
+        expected = restored.pdf(np.zeros((len(points), 0), dtype=np.int64), points,
+                                batch_size=comparison.settings["slice_plot"]["batch_size"])
         np.testing.assert_array_equal(slices["positive-plane"].prob[label], expected.reshape(shape))
 
 
@@ -189,6 +192,7 @@ def test_mapped_pdf_slices_use_physical_coordinates_outside_unit_cube(tmp_path):
     assert np.isfinite(result.prob["mapped"]).all()
 
 
+@pytest.mark.process
 def test_toml_cli_and_replot_without_checkpoint_access(comparison, tmp_path):
     config = tmp_path / "slices.toml"
     checkpoint_source = str(comparison.output_file)
@@ -225,7 +229,7 @@ grid = [{{start = 0.1, stop = 0.9, num = 6}}]
     assert len(list((tmp_path / "plots").glob("*.png"))) == 2
     assert set(data.slices2d[0].prob) == {"default", "small", "large"}
 
-    directory = next(iter(comparison.integrator_states.values()))["orchestrator_snapshot"]["save_path"]
+    directory = next(iter(comparison.integrator_states.values()))["orchestrator_snapshot"]["destination"]
     directory = comparison.output_file.parent / Path(directory).parent
     moved = directory.with_name(directory.name + "_temporarily_unavailable")
     directory.rename(moved)

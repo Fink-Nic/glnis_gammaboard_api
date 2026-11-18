@@ -227,8 +227,19 @@
         # Nix wheel environments need shared libraries before Python starts.
         # Normal Python/Apptainer installs use their platform loader unchanged.
         runtimeEnvironment = withGammaloop: ''
-          export LD_LIBRARY_PATH="${if withGammaloop then gammaloopLibPath else coreLibPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export PATH="${lib.makeBinPath [ pkgs.stdenv.cc pkgs.openssl ]}:$PATH"
+          unset PYTHONHOME PYTHONPATH
+          export PYTHONNOUSERSITE=1
+
+          export LD_LIBRARY_PATH="${lib.makeLibraryPath (
+            [ python ] ++
+            (if withGammaloop then gammaloopLibs else coreLibs)
+          )}"
+
+          export PATH="${lib.makeBinPath [
+            pkgs.stdenv.cc
+            pkgs.openssl
+          ]}:$PATH"
+
           if [ -d /run/opengl-driver/lib ]; then
             export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/run/opengl-driver/lib"
             export TRITON_LIBCUDA_PATH="''${TRITON_LIBCUDA_PATH:-/run/opengl-driver/lib}"

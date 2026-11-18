@@ -86,7 +86,7 @@ Source: [RQSConfig](../../src/glnis/core/nn/flow/spline_transform.py).
 
 | Option under `sampler.module.flow.spline` | Default | Meaning |
 | --- | --- | --- |
-| `kind` | `rqs` | Rational quadratic spline |
+| `kind` | `rqs` | Stabilized rational quadratic spline; `legacy rqs` selects the original arithmetic for numerical comparisons |
 | `bins` | `10` | Number of bins |
 | `left`, `right` | `0.0`, `1.0` | Forward-coordinate interval |
 | `bottom`, `top` | `0.0`, `1.0` | Transformed-coordinate interval |
@@ -99,5 +99,24 @@ Choose positive bin sizes with `bins * min_bin_width < 1` and
 with the flow's unit-cube latent distribution. Shape-dependent checks occur at
 model construction or evaluation; not every mathematical constraint is validated
 by the configuration dataclass.
+
+RQS evaluates its upper bounds slightly inward. For each interval `[a, b]`, the
+effective upper bound is `b - 4 * eps * max(b - a, abs(a), abs(b))`, where `eps`
+comes from the input tensor's dtype. The interval width handles negative and
+zero upper bounds; the coordinate magnitudes keep the offset representable for
+translated intervals. The lower bounds are unchanged. Internal endpoints remain
+inclusive, and coordinates outside the effective input interval pass through
+with unit Jacobian. This does not add a unit-cube validation or output clamp.
+
+The forward and inverse formulas evaluate distances from both bin endpoints and
+avoid cancellation in the quadratic inverse. Endpoint derivatives remain learned;
+they are not fixed to one. The spline and its Jacobian are analytically unchanged
+within the effective bounds. See the [boundary and gradient tests](../../tests/test_spline_transform.py).
+
+`kind="legacy rqs"` retains the same configuration, inclusive internal endpoints,
+learned derivatives, interval-scaled guard, and identity tails. Only the forward,
+inverse, and Jacobian arithmetic changes. It is an experimental comparison
+implementation; it retains the original cancellation and boundary-overshoot
+behavior. The former `right * (1 - eps)` / `top * (1 - eps)` guard is not restored.
 
 See [extending components](../implementation/extending.md) for adding implementations.

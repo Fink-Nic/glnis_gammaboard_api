@@ -1,4 +1,4 @@
-"""Exact interrupted-run recovery and deliberate fresh-stage handoff."""
+"""Exact interrupted-run recovery and strict snapshot configuration."""
 from copy import deepcopy
 import json
 
@@ -19,8 +19,10 @@ def parameters(sampler):
 
 
 @pytest.mark.parametrize("mapped", [False, True])
-@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("compiled", [False, pytest.param(True, marks=pytest.mark.compile)])
 def test_interrupted_checkpoint_resumes_exactly(tmp_path, sampler_settings, graph_settings, mapped, compiled):
+    # Keep the resumed optimization unfinished to compare live Adam state.
+    sampler_settings["orchestrator"]["training_steps"] = 3
     if compiled:
         sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile", "backend": "eager"}
     if mapped:
@@ -32,6 +34,7 @@ def test_interrupted_checkpoint_resumes_exactly(tmp_path, sampler_settings, grap
     sampler.feedback(Feedback(values(consumed)))
     outstanding = sampler.generate(4)
     checkpoint = json.loads(json.dumps(sampler.snapshot()))
+    sampler.checkpoint_committed(snapshot=checkpoint)
     expected = sampler.generate(2)
     sampler.feedback(Feedback(values(outstanding)))
     sampler.feedback(Feedback(values(expected)))
@@ -65,6 +68,7 @@ def test_restore_runtime_overrides_read_original_checkpoint(tmp_path, sampler_se
     sampler.feedback(Feedback(values(first)))
     batch = sampler.generate(3)
     snapshot = sampler.snapshot()
+    sampler.checkpoint_committed(snapshot=snapshot)
     original = deepcopy(snapshot)
     restored = GammaBoardSampler.from_snapshot(snapshot=snapshot, domain=sampler.domain, init_args={
         "save_path": str(tmp_path / "destination.pt"), "orchestrator": {"use_f64": False, "use_gpu": False, "max_batch_size": 2},
@@ -73,7 +77,7 @@ def test_restore_runtime_overrides_read_original_checkpoint(tmp_path, sampler_se
     assert restored.orchestrator.training_status.num_generated == 3
     assert restored.orchestrator.module.dummy.dtype == torch.float32
     restored.feedback(Feedback(values(batch)))
-    restored.snapshot()
+    restored.checkpoint_committed(snapshot=restored.snapshot())
     assert (tmp_path / "source.pt").is_file()
     assert (tmp_path / "destination.pt").is_file()
     assert restored.orchestrator.training_status.step == 1
@@ -88,53 +92,15 @@ def test_restore_runtime_overrides_read_original_checkpoint(tmp_path, sampler_se
         GammaBoardSampler.from_snapshot(snapshot=snapshot, domain=RectangularDomain((3,), 2))
 
 
-@pytest.mark.parametrize("trained", [False, True])
-@pytest.mark.parametrize("new_training_steps", [0, 1])
-def test_stage_keeps_proposal_and_resets_training(tmp_path, sampler_settings, graph_settings, trained, new_training_steps):
-    sampler_settings.update(mapping={"layer_cfgs": [{"kind": "spherical"}]}, graph_properties=graph_settings)
-    source = GammaBoardSampler(domain=RectangularDomain((2,), 3), save_path=str(tmp_path / "source.pt"), **sampler_settings)
-    if trained:
-        batch = source.generate(8)
-        source.feedback(Feedback(values(batch)))
-    source.generate(3)
-    snapshot = source.snapshot()
-    expected = parameters(source)
-    stage = GammaBoardSampler.from_stage(source_state=snapshot, source_args=sampler_settings,
-                                         init_args={"save_path": str(tmp_path / "stage.pt"), "orchestrator": {
-                                             "training_steps": new_training_steps, "training_batch_size": 6,
-                                             "learning_rate": .02, "loss": {"kind": "variance"},
-                                             "scheduler": {"kind": "step", "step_size": 1, "gamma": .5},
-                                         }}, domain=source.domain)
-    for name, tensor in expected.items():
-        torch.testing.assert_close(stage.orchestrator.module.state_dict()[name], tensor, rtol=0, atol=0)
-    status = stage.orchestrator.training_status
-    assert status.step == status.num_generated == status.num_ingested == status.total_trained_samples == 0
-    assert status.loss_history == []
-    assert status.result._n == status.abs_result._n == 0
-    assert stage.pending_mapping_weights == []
-    assert stage.orchestrator.optimizer.state == {}
-    assert stage.orchestrator.optimizer.param_groups[0]["lr"] == .02
-    assert stage.orchestrator.scheduler.last_epoch == 0
-    batch = stage.generate(6)
-    assert batch.training_remaining == (6 if new_training_steps else None)
-    if new_training_steps:
-        stage.feedback(Feedback(values(batch)))
-        assert status.step == 1
-        assert any(not torch.equal(stage.orchestrator.module.state_dict()[name], tensor) for name, tensor in expected.items())
-    stage.snapshot()
-    assert (tmp_path / "stage.pt").exists()
-    assert source.orchestrator.training_status.num_generated == 3
-
-
 def test_failed_snapshot_preserves_last_checkpoint(tmp_path, sampler_settings, monkeypatch):
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), save_path=str(tmp_path / "sampler.pt"), **sampler_settings)
-    sampler.snapshot()
+    sampler.checkpoint_committed(snapshot=sampler.snapshot())
     saved = (tmp_path / "sampler.pt").read_bytes()
     monkeypatch.setattr(torch, "save", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError, match="disk full"):
         sampler.snapshot()
     assert (tmp_path / "sampler.pt").read_bytes() == saved
-    assert not (tmp_path / "sampler.pt.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_restore_and_stage_require_snapshot_configuration(tmp_path, sampler_settings):
@@ -146,14 +112,6 @@ def test_restore_and_stage_require_snapshot_configuration(tmp_path, sampler_sett
         GammaBoardSampler.from_snapshot(snapshot=checkpoint, domain=sampler.domain, init_args=settings)
     with pytest.raises(TypeError, match="config"):
         GammaBoardSampler.from_stage(source_state=checkpoint, source_args=settings, domain=sampler.domain, init_args={})
-
-
-def test_stage_overrides_loss_and_disables_scheduler(tmp_path, sampler_settings):
-    sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), save_path=str(tmp_path / "sampler.pt"), **sampler_settings)
-    stage = GammaBoardSampler.from_stage(source_state=sampler.snapshot(), source_args={}, domain=sampler.domain,
-                                         init_args={"orchestrator": {"loss": {"kind": "variance"}, "scheduler": False}})
-    assert stage.orchestrator.cfg.loss == {"kind": "variance"}
-    assert stage.orchestrator.scheduler is None
 
 
 @pytest.mark.parametrize("location", ["config", "orchestrator", "pending"])

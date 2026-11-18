@@ -37,8 +37,9 @@ loss; it does not reconstruct them from mapped evaluator coordinates.
    cannot exceed the number of generated but unconsumed training samples.
 5. A complete window triggers optimization, records the loss, increments the step,
    and resets the active buffer counts.
-6. After `training_steps`, generation returns inference draws with
-   `training_remaining=None`; the default orchestrator ignores extra feedback.
+6. After `training_steps`, generation reports `FINISHED` until the final snapshot
+   succeeds, or the local runner explicitly enters inference without persistence.
+   Subsequent draws have `training_remaining=None`; extra feedback is ignored.
 
 The GammaBoard process contract supplies complete draws. The buffers also support
 fragmented draws/windows and persist their unfinished contents for recovery.
@@ -46,8 +47,9 @@ Every draw is copied into owned training buffers, including full windows, so
 later CUDA-graph invocations cannot overwrite retained outputs. Training
 generation uses `no_grad`; completed training switches the proposal to `eval`
 and generates under `inference_mode`. See [execution options](../configuration/orchestrators.md#execution-and-compilation).
-The default orchestrator does not report `FINISHED` when training ends; inference
-is available until the caller's external budget is exhausted.
+The local runner handles this handoff automatically. Persistent workers prepare
+and acknowledge their final checkpoint; see [the checkpoint lifecycle](checkpoints-and-stages.md).
+Inference is then available until the caller's external budget is exhausted.
 
 All-zero windows advance without changing the proposal or stepping the scheduler.
 Nonfinite losses/gradients skip optimization. Such skips still complete a window
@@ -84,6 +86,75 @@ The built-in orchestrator uses the masked values; it does not duplicate models
 or allocate stratum-specific budgets. A future orchestrator with separate child
 models must retain draw provenance, route feedback, and checkpoint all pending
 routing state. See [extension guidance](extending.md#orchestrators-and-strata).
+
+With `loss.stratified=true`, the loss evaluates each requested stratum separately
+and combines the objectives as `sum_s (n_s / N) * a_s * L_s`. `stratum_weights`
+selects the multiplier `a_s`: `uniform` uses one, `mass` uses the running mean
+of absolute importance-weighted values within the stratum, and `variance` uses
+their running sample variance. Thus `uniform` retains the batch fractions; it
+does not assign equal total weight to strata with different sample counts.
+These multipliers always use accumulated statistics, independently of
+`normalize_across_training_steps`, which selects the target normalization inside
+each objective. See [the configuration reference](../configuration/orchestrators.md#losses).
+
+### Three-dimensional Sine comparison
+
+The [comparison harness](../../tests/test_stratified_loss_smoke.py) was run with
+the existing `SineIntegrand(continuous_dims=3, omega=1, offset=0.2)`, whose integral
+is `0.2`. Each proposal includes a two-valued requested-sign axis; feedback masks
+sign mismatches. The disabled-loss baseline retains this same proposal and mask.
+
+The continuous flow uses 4-layer, 512-unit MLPs and 6-bin rational quadratic
+splines, for 2,171,524 total proposal parameters. The discrete network retains
+the smoke test's one-layer, 16-feature Transformer and 2-layer, 16-unit output MLP.
+Every run trains for 256 Adam steps of 4,096 samples at learning rate `0.001`,
+without a scheduler, then evaluates 262,144 independent inference draws. Execution
+is eager, float64, on NVIDIA A30 GPUs with Python 3.13.15 / PyTorch 2.15.0+cu132.
+Seeds 42–46 are paired across strategies and normalization settings. This measures
+the local public sampler API, without GammaBoard IPC or Slurm overhead.
+
+Ratios below are means of the five ratios to the disabled-loss baseline with
+the same seed and normalization setting. Lower is better. "Joint" is the sample
+variance of `W = masked_f / q(s,x)`. "Separate strata" is the equivalent
+per-sample variance `N * sum_s pi_s^2 * Var(W | s) / N_s` of the estimate
+`sum_s pi_s * mean(W | s)`, using the proposal's exact sign masses `pi_s` and
+the observed counts `N_s`. Both estimates use the same inference draws; this
+does not enforce fixed per-stratum generation budgets.
+
+| Loss / `stratum_weights` | Joint, normalization off | Separate strata, off | Joint, normalization on | Separate strata, on |
+| --- | ---: | ---: | ---: | ---: |
+| Disabled | 1.000 | 1.000 | 1.000 | 1.000 |
+| `uniform` | 1.340 | 1.146 | 1.370 | 0.973 |
+| `mass` | 1.189 | 1.026 | 0.991 | 0.920 |
+| `variance` | 1.380 | 1.292 | 1.017 | 0.828 |
+
+No enabled strategy improves the joint estimator consistently across seeds.
+With cumulative normalization, `variance` improves the separate-strata estimate
+in four of five seeds, but its variance ratios range from `0.280` to `1.369`
+(mean `0.828`, sample SD `0.400`). `mass` is more stable for the joint estimate
+(mean ratio `0.991`, SD `0.023`). Without cumulative normalization, `variance`
+can assign 95% of samples to the positive sign, and its worst joint variance
+ratio is `1.929`. `uniform` keeps that allocation close to one half, rather than
+the baseline's approximately 77% positive allocation.
+
+All 40 runs have finite losses and densities. Their joint integral estimates
+range from `0.199234` to `0.201675`, each within 2.4 estimated standard errors of
+the target. The experiment supports retaining disabled stratified loss for this
+joint estimator; the separate-strata result motivates a larger study of
+`variance` with cumulative normalization, rather than a general performance claim.
+
+The [raw results](../../benchmarks/results/sine_stratified_loss_3d_4x512_a30_2026-11-26.json)
+include settings, source hashes, loss histories, seed-level measurements and
+reproduction arguments; the [CSV summary](../../benchmarks/results/sine_stratified_loss_3d_4x512_a30_2026-11-26.csv)
+includes the spread across seeds. Reproduce either normalization setting with:
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python tests/test_stratified_loss_smoke.py \
+  --seeds 42 43 44 45 46 --steps 256 --window 4096 --evaluation-samples 262144 \
+  --flow-layers 4 --flow-units 512 --device cuda:0 --max-batch-size 8192 \
+  --generation-batch-size 4096 --stratum-weights all --output /tmp/sine-study.json
+# Add --normalize-across-training-steps for cumulative normalization.
+```
 
 ## Local execution
 

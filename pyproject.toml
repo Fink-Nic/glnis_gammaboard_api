@@ -21,7 +21,7 @@ gammaloop = [
     "symbolica==3.0.0",
     "pydot>=3.0",
 ]
-test = ["pytest", "setuptools>=77", "tomli>=2.4"]
+test = ["pytest", "setuptools>=77"]
 
 [project.scripts]
 glnis-gammaboard-sampler = "run_sampler:main"
@@ -42,3 +42,14 @@ where = ["src"]
 include = ["glnis", "glnis.*"]
 # glnis.core.nn is an implicit namespace package.
 namespaces = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = ["--strict-config", "--strict-markers"]
+empty_parameter_set_mark = "fail_at_collect"
+markers = [
+    "compile: compiler policy, graph capture, or compiled recovery (eager backend by default)",
+    "process: starts an external process or builds distribution artifacts",
+    "native: requires the optional GammaLoop companion and possibly external state fixtures",
+]

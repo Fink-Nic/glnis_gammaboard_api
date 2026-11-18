@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+import tempfile
 import subprocess
 from typing import Any, Literal
 import warnings
@@ -13,7 +14,6 @@ from xml.etree import ElementTree
 import numpy as np
 from numpy.typing import NDArray
 import torch
-from torch import Tensor
 
 from gammaboard_process import Domain, RectangularDomain, Feedback, SampleBatch, GenerationStatus
 from glnis.core.nn.execution import SamplerExecution
@@ -26,14 +26,19 @@ from glnis.utils.types import BuildFromKind, Config, RectangularTrainingStatus
 @dataclass
 class OrchestratorConfig(Config):
     save_path: str | None = None
+    load_path: str | None = None
     module_kwargs: dict = field(default_factory=dict)
 
 
 @dataclass
 class OrchestratorSnapshot:
     kind: str
-    save_path: str
     cfg_kwargs: dict
+    destination: str
+    temporary: str | None = None
+    training_status: dict | None = None
+    torch_cpu_rng_state: list | None = None
+    torch_gpu_rng_state: list | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -41,8 +46,8 @@ class OrchestratorSnapshot:
 
 @dataclass
 class RectangularOrchestratorConfig(OrchestratorConfig):
-    seed: int | None = 42
-    training_steps: int = 100
+    seed: int | None = None
+    training_steps: int = 0
     training_batch_size: int = 1000
     max_batch_size: int = 100_000
     use_gpu: bool = True
@@ -50,7 +55,7 @@ class RectangularOrchestratorConfig(OrchestratorConfig):
     gpu_id: int | Literal["auto"] = "auto"
     learning_rate: float = 1e-3
     loss: dict = field(default_factory=lambda: {"kind": "kl_divergence"})
-    scheduler: dict | Literal[False] | None = field(default_factory=lambda: {"kind": "cosineannealing"})
+    scheduler: dict | None = field(default_factory=lambda: {"kind": "cosineannealing"})
     execution: dict = field(default_factory=lambda: {"kind": "eager"})
 
     def __post_init__(self):
@@ -68,7 +73,10 @@ class RectangularOrchestratorConfig(OrchestratorConfig):
             raise ValueError('orchestrator.gpu_id must be "auto" or a nonnegative integer')
         if not np.isfinite(self.learning_rate) or self.learning_rate <= 0:
             raise ValueError("orchestrator.learning_rate must be positive and finite")
-        if not isinstance(self.module_kwargs, dict) or not isinstance(self.loss, dict) or not isinstance(self.execution, dict):
+        if not isinstance(
+                self.module_kwargs, dict) or not isinstance(
+                self.loss, dict) or not isinstance(
+                self.execution, dict):
             raise ValueError("module_kwargs, loss and execution must be configuration tables")
         if self.scheduler is False:
             self.scheduler = None
@@ -83,12 +91,15 @@ class RectangularOrchestratorConfig(OrchestratorConfig):
 
 @dataclass
 class RectangularOrchestratorSnapshotData:
-    training_status: RectangularTrainingStatus
     module_snapshot: bytes
     optimizer_state: dict | None
     scheduler_state: dict | None = None
-    torch_cpu_rng_state: Tensor | None = None
-    torch_gpu_rng_state: Tensor | None = None
+
+    def __setstate__(self, state):
+        state.pop("training_status", None)  # type: ignore
+        state.pop("torch_cpu_rng_state", None)  # type: ignore
+        state.pop("torch_gpu_rng_state", None)  # type: ignore
+        self.__dict__.update(state)
 
 
 class Orchestrator(ABC, BuildFromKind):
@@ -120,6 +131,13 @@ class Orchestrator(ABC, BuildFromKind):
     @classmethod
     def from_stage(cls, *, snapshot: Any, domain: Domain, **kwargs):
         snapshot = OrchestratorSnapshot(**snapshot) if isinstance(snapshot, dict) else snapshot
+        source_path = Path(snapshot.destination)
+        stage_path = kwargs.get("save_path", getattr(kwargs.get("cfg"), "save_path", None))
+        if stage_path is not None:
+            stage_path = Path(stage_path)
+            if source_path.resolve() == stage_path.resolve() or (
+                    source_path.is_file() and stage_path.is_file() and source_path.samefile(stage_path)):
+                raise ValueError("stage handoff save_path must differ from source snapshot destination, if provided")
         return cls.subclass_for_kind(snapshot.kind)._from_stage(domain, snapshot, **kwargs)
 
     @classmethod
@@ -135,8 +153,16 @@ class Orchestrator(ABC, BuildFromKind):
     def diagnostics(self):
         return {}
 
-    def training_samples_remaining(self):
-        return None
+    def checkpoint_committed(self, *, snapshot: Any) -> None:
+        if not isinstance(snapshot, dict):
+            raise ValueError("Orchestrator checkpoint snapshot must be a dict")
+        snapshot = OrchestratorSnapshot(**snapshot)
+        if snapshot.temporary is None:
+            return
+        temporary = Path(snapshot.temporary)
+        if temporary.is_file():
+            temporary.replace(Path(snapshot.destination))
+            temporary.unlink(missing_ok=True)
 
 
 class RectangularOrchestrator(Orchestrator):
@@ -153,14 +179,24 @@ class RectangularOrchestrator(Orchestrator):
         self.num_discrete_dims = len(domain.discrete_cardinalities)
         self.dims_c = dims_c
         self.cfg = cfg if cfg is not None else RectangularOrchestratorConfig.from_kwargs(**kwargs)
+        # Loading only a proposal starts a fresh stage; optimizer/scheduler and
+        # draw state belong to exact snapshot recovery, not load_path handoff.
+        fresh_training = fresh_training or (snapshot is None and self.cfg.load_path is not None)
         self.device = self._get_device()
         self.dtype = torch.float64 if self.cfg.use_f64 else torch.float32
         self.loss_function = Loss.from_kwargs(**self.cfg.loss)
-        snapshot_data = self._read_snapshot(snapshot) if snapshot is not None else None
+        snapshot_data = self._read_snapshot(snapshot)
+        # Only respect model restore on init, not on checkpoint/stage handoff
+        if snapshot is None and self.cfg.load_path is not None:
+            snapshot_data = self._read_snapshot(OrchestratorSnapshot(
+                kind=self.KIND, destination=self.cfg.load_path, cfg_kwargs=self.cfg.to_dict()))
 
-        if snapshot_data is None:
+        if snapshot_data is None or fresh_training:
             if self.cfg.seed is not None:
                 torch.manual_seed(self.cfg.seed)
+
+        # Module initialization
+        if snapshot_data is None:
             self.module = RectangularSamplerModule.from_kwargs(
                 domain=domain, dims_c=dims_c, **self.cfg.module_kwargs)
         else:
@@ -170,24 +206,31 @@ class RectangularOrchestrator(Orchestrator):
             if self.module.dims_c != dims_c:
                 raise ValueError("checkpoint conditioning dimensions do not match requested dimensions")
         self.module.to(device=self.device, dtype=self.dtype)
+        # Inference may reuse this stage's existing binary. A fresh stage must
+        # materialize its own proposal even when it starts in inference mode.
+        self._proposal_checkpoint = ((snapshot.destination, snapshot.temporary)
+                                    if snapshot is not None and snapshot_data is not None and not fresh_training else None)
 
-        if snapshot_data is not None and not fresh_training:
-            self.training_status = snapshot_data.training_status
+        # Training status initialization
+        if snapshot is not None and snapshot.training_status is not None and not fresh_training:
+            self.training_status = RectangularTrainingStatus.from_json_dict(snapshot.training_status)
             if self.training_status.training_batch_size != self.cfg.training_batch_size:
                 raise ValueError("checkpoint training window does not match training_batch_size")
         else:
             self.training_status = RectangularTrainingStatus(
-                self.domain.continuous_dims + self.num_discrete_dims, self.cfg.training_batch_size)
-            if fresh_training and self.cfg.seed is not None:
-                torch.manual_seed(self.cfg.seed)
+                sample_dim=self.domain.continuous_dims + self.num_discrete_dims,
+                training_batch_size=self.cfg.training_batch_size,
+                strat_cardinalities=self.domain.discrete_cardinalities[:self.domain.strata_dims],
+                inference=self.cfg.training_steps == 0)
         self.training_status.to(self.device, self.dtype)
 
+        # Optimizer and scheduler initialization
         parameters = [p for p in self.module.parameters() if p.requires_grad]
         self.optimizer = torch.optim.Adam(parameters, lr=self.cfg.learning_rate) if parameters else None
         if self.cfg.training_steps and self.optimizer is None:
             raise ValueError("training requires a sampler module with trainable parameters")
         self.scheduler = (Scheduler.from_kwargs(optimizer=self.optimizer, training_steps=self.cfg.training_steps,
-                                               **self.cfg.scheduler)
+                                                **self.cfg.scheduler)
                           if self.cfg.scheduler is not None and self.optimizer is not None else None)
         self.module.train(self.training_status.step < self.cfg.training_steps)
         self.execution = SamplerExecution.from_kwargs(module=self.module, **self.cfg.execution)
@@ -196,14 +239,21 @@ class RectangularOrchestrator(Orchestrator):
                 self.optimizer.load_state_dict(snapshot_data.optimizer_state)
             if snapshot_data.scheduler_state is not None and self.scheduler is not None:
                 self.scheduler.load_state_dict(snapshot_data.scheduler_state)
-            # Restore last, after all reconstruction that might consume random numbers.
-            if snapshot_data.torch_cpu_rng_state is not None:
-                torch.set_rng_state(snapshot_data.torch_cpu_rng_state.cpu())
-            if snapshot_data.torch_gpu_rng_state is not None and self.device.type == "cuda":
-                torch.cuda.set_rng_state(snapshot_data.torch_gpu_rng_state.cpu(), self.device)
 
-    def _read_snapshot(self, snapshot):
-        source_path = Path(snapshot.save_path)
+        # Restore last, after all reconstruction that might consume random numbers.
+        if snapshot is not None and not fresh_training:
+            if snapshot.torch_cpu_rng_state is not None:
+                torch.set_rng_state(torch.ByteTensor(snapshot.torch_cpu_rng_state, device="cpu"))
+            if snapshot.torch_gpu_rng_state is not None and self.device.type == "cuda":
+                torch.cuda.set_rng_state(torch.ByteTensor(snapshot.torch_gpu_rng_state, device="cpu"), self.device)
+
+    def _read_snapshot(self, snapshot: OrchestratorSnapshot | None):
+        if snapshot is None:
+            return None
+        source_path = Path(snapshot.destination)
+        if not source_path.is_file():
+            # No commited checkpoint: re-initialize module, optimizer and scheduler from config.
+            return None
         with source_path.open("rb") as stream:
             # Let module/buffer placement and optimizer loading move their own
             # tensors, preserving Adam's CPU step counters.
@@ -216,21 +266,52 @@ class RectangularOrchestrator(Orchestrator):
         if self.cfg.save_path is None:
             raise ValueError("save_path must be specified to save a snapshot")
         destination = Path(self.cfg.save_path)
-        temporary = destination.with_name(destination.name + ".tmp")
+        snapshot = OrchestratorSnapshot(
+            kind=self.KIND, destination=str(destination),
+            cfg_kwargs=self.cfg.to_dict(),
+            training_status=self.training_status.to_json_dict(),
+            torch_cpu_rng_state=torch.get_rng_state().tolist(),
+            torch_gpu_rng_state=torch.cuda.get_rng_state(self.device).tolist() if self.device.type == "cuda" else None,
+        )
+        previous = self._proposal_checkpoint
+        if self.training_status.inference and previous is not None:
+            previous_destination, previous_temporary = previous
+            if Path(previous_destination).resolve() == destination.resolve():
+                if previous_temporary is not None and Path(previous_temporary).is_file():
+                    # Repeated snapshots before acknowledgement share the prepared
+                    # binary, so any subsequent acknowledgement can publish it.
+                    snapshot.temporary = previous_temporary
+                    return snapshot
+                if destination.is_file():
+                    return snapshot
+        finish_training = not self.training_status.inference and self.training_status.step >= self.cfg.training_steps
+        if finish_training:
+            # Prepare inference metadata without changing live state. A failed
+            # write must leave the final training save retryable.
+            snapshot.training_status["inference"] = True # type: ignore
+            for name in ("generated_samples", "generated_probs", "generated_strata", "ingested_weights"):
+                snapshot.training_status.pop(name, None) # type: ignore
+        destination.parent.mkdir(parents=True, exist_ok=True)
         data = RectangularOrchestratorSnapshotData(
-            training_status=self.training_status, module_snapshot=self.module.snapshot(),
+            module_snapshot=self.module.snapshot(),
             optimizer_state=self.optimizer.state_dict() if self.optimizer is not None else None,
             scheduler_state=self.scheduler.state_dict() if self.scheduler is not None else None,
-            torch_cpu_rng_state=torch.get_rng_state(),
-            torch_gpu_rng_state=torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None)
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        )
+        temporary = None
         try:
-            with temporary.open("wb") as stream:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=destination.name + ".",
+                                             suffix=".tmp", delete=False) as stream:
+                temporary = Path(stream.name)
                 torch.save(data, stream)
-            temporary.replace(destination)
-        finally:
-            temporary.unlink(missing_ok=True)
-        return OrchestratorSnapshot(kind=self.KIND, save_path=str(destination), cfg_kwargs=self.cfg.to_dict())
+        except BaseException:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            raise
+        snapshot.temporary = str(temporary)
+        if finish_training:
+            self.enter_inference()
+        self._proposal_checkpoint = (str(destination), snapshot.temporary)
+        return snapshot
 
     @classmethod
     def _from_snapshot(cls, domain, snapshot, cfg=None, **kwargs):
@@ -246,7 +327,9 @@ class RectangularOrchestrator(Orchestrator):
     @classmethod
     def _from_stage(cls, domain, snapshot, cfg=None, **kwargs):
         saved = RectangularOrchestratorConfig.from_kwargs(**snapshot.cfg_kwargs)
-        effective = cfg or RectangularOrchestratorConfig.from_kwargs(**{**saved.to_dict(), **kwargs})
+        effective = cfg or RectangularOrchestratorConfig.from_kwargs(**{
+            **saved.to_dict(), "save_path": None, **kwargs,
+        })
         if effective.module_kwargs != saved.module_kwargs:
             raise ValueError("stage handoff cannot change the sampler module architecture")
         return cls(domain=domain, cfg=effective, snapshot=snapshot, fresh_training=True)
@@ -254,10 +337,10 @@ class RectangularOrchestrator(Orchestrator):
     def generate(self, max_samples: int) -> SampleBatch | GenerationStatus:
         if type(max_samples) is not int or max_samples <= 0:
             raise ValueError("max_samples must be a positive integer")
-        remaining = self._training_samples_remaining()
-        if remaining == 0:
-            return GenerationStatus.WAITING
-        count = min(max_samples, remaining if remaining is not None else self.cfg.max_batch_size)
+        remaining = self.training_samples_remaining()
+        if isinstance(remaining, GenerationStatus):
+            return remaining
+        count = min(max_samples, remaining)
         continuous = np.empty((count, self.domain.continuous_dims), dtype=np.float64)
         discrete = np.empty((count, self.num_discrete_dims), dtype=np.int64)
         weights = np.empty(count, dtype=np.float64)
@@ -265,16 +348,21 @@ class RectangularOrchestrator(Orchestrator):
             size = min(self.cfg.max_batch_size, count - start)
             if self.execution.cuda_graphs and self.device.type == "cuda":
                 torch.compiler.cudagraph_mark_step_begin()
-            with torch.no_grad() if remaining is not None else torch.inference_mode():
+            with torch.inference_mode() if self.training_status.inference else torch.no_grad():
                 samples, prob = self.execution.sample(size, return_prob=True)
             if not torch.isfinite(prob).all() or torch.any(prob <= 0):
                 raise ValueError("sampler returned nonpositive or nonfinite probabilities")
-            if remaining is not None:
-                self.training_status.add_generation_data(samples, prob)
+            if not self.training_status.inference:
+                if self.domain.strata_dims > 0:
+                    disc, _ = self.module.to_disc_cont(samples)
+                    stratum = disc[:, :self.domain.strata_dims].astype(np.int64)
+                else:
+                    stratum = None
+                self.training_status.add_generation_data(samples, prob, stratum)
             discrete[start:start + size], continuous[start:start + size] = self.module.to_disc_cont(samples)
             weights[start:start + size] = 1 / prob.numpy(force=True)
         return SampleBatch(xs_continuous=continuous, xs_discrete=discrete, weights=weights,
-                           training_remaining=remaining)
+                           training_remaining=None if self.training_status.inference else remaining)
 
     def optimization_step(self) -> None:
         if self.optimizer is None:
@@ -302,6 +390,9 @@ class RectangularOrchestrator(Orchestrator):
         self.training_status.finish_step(last_loss)
         if self.training_status.step >= self.cfg.training_steps:
             self.module.eval()
+            self.optimizer.zero_grad(set_to_none=True)
+            del self.optimizer
+            self.optimizer = None
 
     def feedback(self, feedback: Feedback) -> None:
         if self.training_status.step >= self.cfg.training_steps:
@@ -317,13 +408,28 @@ class RectangularOrchestrator(Orchestrator):
     def discrete_mass(self, subspace: NDArray, c: NDArray | None = None):
         return self.module.discrete_mass(subspace, c)
 
-    def _training_samples_remaining(self) -> int | None:
+    def training_samples_remaining(self) -> int | GenerationStatus:
+        if self.training_status.inference:
+            return self.cfg.max_batch_size
         if self.training_status.step < self.cfg.training_steps:
-            return self.cfg.training_batch_size - self.training_status.num_generated
-        return None
+            remaining = self.cfg.training_batch_size - self.training_status.num_generated
+            if remaining > 0:
+                return remaining
+            return GenerationStatus.WAITING
+        # If we have reached the training step limit and have not yet set inference mode, we signal the end of the training.
+        # Inference is set on snapshot to avoid changing the state of the orchestrator during inference.
+        return GenerationStatus.FINISHED
 
-    def training_samples_remaining(self):
-        return self._training_samples_remaining()
+    def enter_inference(self) -> None:
+        """Release completed training buffers for a run that no longer needs them.
+
+        Persistent workers call this after preparing their final checkpoint;
+        local runs without a checkpoint destination can transition directly.
+        """
+        if self.training_status.step < self.cfg.training_steps:
+            raise ValueError("Inference requires completed training")
+        self.module.eval()
+        self.training_status.set_inference()
 
     def diagnostics(self):
         status = self.training_status

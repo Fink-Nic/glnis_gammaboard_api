@@ -2,17 +2,20 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Literal
 import math
 
 import torch
 
-from glnis.utils.types import BuildFromKind, Config, RectangularTrainingStatus
+from glnis.utils.types import BuildFromKind, Config, RectangularTrainingStatus, TrainingResult, StratifiedTrainingResult
 
 
 @dataclass
 class LossConfig(Config):
     threshold: float | None = None
     normalize_across_training_steps: bool = False
+    stratified: bool = False
+    stratum_weights: Literal["variance", "mass", "uniform"] = "variance"
 
     def __post_init__(self):
         if self.threshold is not None and (not math.isfinite(self.threshold) or self.threshold <= 0):
@@ -26,104 +29,125 @@ class Loss(BuildFromKind, ABC):
     DEFAULT_KIND = "kl_divergence"
 
     def __init__(self, **kwargs):
-        self.cfg = LossConfig.from_kwargs(**kwargs)
+        self.cfg: LossConfig = LossConfig.from_kwargs(**kwargs)
+
+    def __call__(self, status: RectangularTrainingStatus, q_test: torch.Tensor, restrict_to_strata: list[tuple[int, ...]] | None = None) -> torch.Tensor:
+        """Compute the loss given the training status and test distribution.
+
+        Args:
+            status: The current training status containing ingested weights and generated probabilities.
+            q_test: The test distribution tensor.
+
+        Returns:
+            The computed loss.
+        """
+        assert status.training_batch_size == q_test.shape[0], "Mismatch between training batch size and q_test size."
+        
+        if not self.cfg.stratified or status._strat_dim == 0:
+            f_true = status.ingested_weights.detach()
+            q_sample = status.generated_probs.detach()
+            return self._compute_loss(f_true, q_sample, q_test, status.result.result)
+
+        n_points = q_test.shape[0]
+        total_loss: torch.Tensor | None = None
+        for strat, res, f_true, q_sample, q_test in status.iter_strata(q_test):
+            if restrict_to_strata is not None and strat not in restrict_to_strata:
+                continue
+            loss = self._compute_loss(f_true, q_sample, q_test, res)
+            if not torch.isfinite(loss):
+                return loss # Orchestrator is responsible for skipping optimization step.
+            stratum_wgt = f_true.shape[0] / n_points
+            match self.cfg.stratum_weights:
+                case "variance":
+                    stratum_wgt *= res.abs_result.std**2
+                case "mass":
+                    stratum_wgt *= res.abs_result.mean
+                case "uniform":
+                    pass
+                case _:
+                    raise ValueError(f"Unknown stratum weight type: {self.cfg.stratum_weights}")
+            loss *= stratum_wgt
+            if total_loss is None:
+                total_loss = loss
+            else:
+                total_loss += loss
+
+        if total_loss is None:
+            raise ValueError("No strata were processed. Check restrict_to_strata and the generated strata.")
+        return total_loss
+        
 
     @abstractmethod
-    def __call__(self, status: RectangularTrainingStatus, q_test: torch.Tensor) -> torch.Tensor:
+    def _compute_loss(self, f_true, q_sample, q_test, training_result: TrainingResult) -> torch.Tensor:
         pass
+
+    @staticmethod
+    def _softclip(x: torch.Tensor, threshold: float = 30.0) -> torch.Tensor:
+        return threshold * torch.arcsinh(x / threshold)
+
+    @staticmethod
+    def _dtype_epsilon(tensor: torch.Tensor) -> float:
+        return torch.finfo(tensor.dtype).eps
+
+    @staticmethod
+    def _normalized_weight(training_result: TrainingResult, f_true, q_sample, normalize_across_training_steps) -> torch.Tensor:
+        weight = f_true / q_sample
+        norm = training_result.abs_result.mean if normalize_across_training_steps else weight.mean()
+        return weight / max(float(norm), Loss._dtype_epsilon(f_true))
 
 
 class KLDivergence(Loss):
     KIND = "kl_divergence"
 
-    def __call__(self, status, q_test):
-        return kl_divergence(status, q_test, **self.cfg.to_dict())
+    def _compute_loss(self, f_true, q_sample, q_test, training_result: TrainingResult) -> torch.Tensor:
+        if f_true.shape[0] <= 1:
+            return torch.tensor(0.0, device=f_true.device, dtype=f_true.dtype)
+        f_true = f_true.abs()
+        weight = Loss._normalized_weight(training_result, f_true, q_sample, self.cfg.normalize_across_training_steps)
+        if self.cfg.threshold is not None:
+            weight = Loss._softclip(weight, self.cfg.threshold)
+        log_q = torch.log(q_test.clamp_min(torch.finfo(q_test.dtype).tiny))
+        log_f = torch.log(weight * q_sample + Loss._dtype_epsilon(f_true))
+        return torch.mean(weight * (log_f - log_q))
 
 
 class ReverseKLDivergence(Loss):
     KIND = "rkl_divergence"
 
-    def __call__(self, status, q_test):
-        return rkl_divergence(status, q_test, **self.cfg.to_dict())
+    def _compute_loss(self, f_true, q_sample, q_test, training_result: TrainingResult) -> torch.Tensor:
+        if f_true.shape[0] <= 1:
+            return torch.tensor(0.0, device=f_true.device, dtype=f_true.dtype)
+        f_true = f_true.abs()
+        if not torch.any(f_true):
+            return q_test.sum() * 0
+        weight = Loss._normalized_weight(training_result, f_true, q_sample, self.cfg.normalize_across_training_steps)
+        if self.cfg.threshold is not None:
+            weight = Loss._softclip(weight, self.cfg.threshold)
+        ratio = q_test / q_sample
+        log_q = torch.log(q_test.clamp_min(torch.finfo(q_test.dtype).tiny))
+        log_f = torch.log((weight * q_sample).clamp_min(Loss._dtype_epsilon(weight)))
+        return torch.mean(ratio * (log_q - log_f))
 
 
 class Variance(Loss):
     KIND = "variance"
 
-    def __init__(self, normalize_across_training_steps: bool = False):
-        super().__init__(normalize_across_training_steps=normalize_across_training_steps)
+    def _compute_loss(self, f_true, q_sample, q_test, training_result: TrainingResult) -> torch.Tensor:
+        if f_true.shape[0] <= 1:
+            return torch.tensor(0.0, device=f_true.device, dtype=f_true.dtype)
+        if self.cfg.normalize_across_training_steps:
+            mean = training_result.result.mean
+            abs_integral = training_result.abs_result.mean + Loss._dtype_epsilon(f_true)
+        else:
+            weight = f_true / q_sample
+            mean = weight.mean()
+            abs_integral = weight.abs().mean() + Loss._dtype_epsilon(f_true)
+        # TODO: Think about how to interact with thresholding.
 
-    def __call__(self, status, q_test):
-        return variance(status, q_test, normalize_across_training_steps=self.cfg.normalize_across_training_steps)
-
-
-def softclip(x: torch.Tensor, threshold: float = 30.0):
-    return threshold * torch.arcsinh(x / threshold)
-
-def dtype_epsilon(tensor: torch.Tensor) -> float:
-    return torch.finfo(tensor.dtype).eps
-
-
-def _normalized_weight(status, f_true, q_sample, normalize_across_training_steps):
-    weight = f_true / q_sample
-    norm = status.abs_result.mean if normalize_across_training_steps else weight.mean()
-    return weight / max(float(norm), dtype_epsilon(f_true))
-
-def kl_divergence(
-    status: RectangularTrainingStatus,
-    q_test: torch.Tensor,
-    threshold: float | None = None,
-    normalize_across_training_steps: bool = False,
-) -> torch.Tensor:
-    f_true = status.ingested_weights.detach().abs()
-    q_sample = status.generated_probs
-    weight = _normalized_weight(status, f_true, q_sample, normalize_across_training_steps)
-    if threshold is not None:
-        weight = softclip(weight, threshold)
-    log_q = torch.log(q_test.clamp_min(torch.finfo(q_test.dtype).tiny))
-    log_f = torch.log(weight * q_sample + dtype_epsilon(f_true))
-    return torch.mean(weight * (log_f - log_q))
-
-def rkl_divergence(
-    status: RectangularTrainingStatus,
-    q_test: torch.Tensor,
-    threshold: float | None = None,
-    normalize_across_training_steps: bool = False,
-) -> torch.Tensor:
-    f_true = status.ingested_weights.detach().abs()
-    q_sample = status.generated_probs
-    if not torch.any(f_true):
-        return q_test.sum() * 0
-    weight = _normalized_weight(status, f_true, q_sample, normalize_across_training_steps)
-    if threshold is not None:
-        weight = softclip(weight, threshold)
-    ratio = q_test / q_sample
-    log_q = torch.log(q_test.clamp_min(torch.finfo(q_test.dtype).tiny))
-    log_f = torch.log((weight * q_sample).clamp_min(dtype_epsilon(weight)))
-    return torch.mean(ratio * (log_q - log_f))
-
-def variance(
-    status: RectangularTrainingStatus,
-    q_test: torch.Tensor,
-    # threshold: torch.Tensor | None = None,
-    normalize_across_training_steps: bool = False,
-) -> torch.Tensor:
-    f_true = status.ingested_weights.detach()
-    q_sample = status.generated_probs
-    if normalize_across_training_steps:
-        mean = status.result.mean
-        abs_integral = status.abs_result.mean + dtype_epsilon(f_true)
-    else:
-        weight = f_true / q_sample
-        mean = weight.mean()
-        abs_integral = weight.abs().mean() + dtype_epsilon(f_true)
-    # if threshold is not None:
-    #     weight = softclip(weight, threshold)
-
-    ratio = q_test / q_sample
-    sq = (f_true / q_test - mean) ** 2
-    return (
-        torch.mean(sq * ratio)
-        if len(f_true) > 0
-        else torch.tensor(0.0, device=f_true.device, dtype=f_true.dtype)
-    ) / abs_integral**2
+        ratio = q_test / q_sample
+        sq = (f_true / q_test - mean) ** 2
+        return (
+            torch.mean(sq * ratio)
+            if len(f_true) > 0
+            else torch.tensor(0.0, device=f_true.device, dtype=f_true.dtype)
+        ) / abs_integral**2

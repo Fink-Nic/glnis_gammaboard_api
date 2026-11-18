@@ -26,6 +26,8 @@ glnis-compare-samplers path/to/comparison.pkl --replot
 Set `comparison.save_checkpoints=true` before running if later PDF queries or
 slices will need the trained proposals. `save_data=false` disables the comparison
 pickle; `--no-output` suppresses all output, including checkpoints.
+Comparison runs own their checkpoint destinations and do not write a shared
+`sampler.save_path` while completing training.
 
 ## Restore a comparison proposal
 
