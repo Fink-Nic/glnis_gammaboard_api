@@ -1,4 +1,5 @@
 """GammaBoard's public sampler adapter around configurable training orchestrators."""
+# type: warning
 from __future__ import annotations
 
 from copy import deepcopy
@@ -21,7 +22,7 @@ class GammaLoopEvaluatorMetadata:
     integrand_name: str
     momentum_space: bool = False
     coordinate_space: str = "x_space"
-    domain_axes: list[str] = field(default_factory=list)
+    domain_axes: list[str] = field(default_factory=lambda: [])
 
     @classmethod
     def from_dict(cls, metadata):
@@ -57,6 +58,7 @@ def _merge_config(base: dict, overrides: dict) -> dict:
 @dataclass
 class GammaBoardSamplerConfig(Config):
     save_path: str | None = None
+    load_path: str | None = None # Exclusively for loading a proposal from a previous stage, not for resuming a run.
     module: dict[str, Any] | None = None
     orchestrator: dict[str, Any] | None = None
     evaluator_metadata: dict[str, Any] | None = None
@@ -78,7 +80,6 @@ class GammaBoardSamplerConfig(Config):
 
 @dataclass
 class GammaBoardSamplerSnapshot:
-    kind: str
     config: dict[str, Any]
     orchestrator_snapshot: dict[str, Any]
     pending_mapping_weights: list[float]
@@ -90,29 +91,27 @@ class GammaBoardSamplerSnapshot:
 
     @classmethod
     def from_dict(cls, snapshot: dict[str, Any] | Self) -> Self:
-        values = asdict(snapshot) if isinstance(snapshot, cls) else deepcopy(snapshot)
-        return cls(**values)
+        if isinstance(snapshot, cls):
+            return snapshot
+        values = deepcopy(snapshot)
+        return cls(**values) # type: ignore
 
 
 class GammaBoardSampler(Sampler):
-    KIND = "default"
 
-    def __init__(self, *, domain: Domain, save_path: str | None = None,
+    def __init__(self, *, domain: Domain, save_path: str | None = None, load_path: str | None = None,
                  evaluator_metadata: dict | None = None, module: dict | None = None,
                  orchestrator: dict | None = None, parser: dict | None = None,
                  mapping: dict | None = None, graph_properties: dict | None = None,
                  cfg: GammaBoardSamplerConfig | None = None,
                  snapshot: GammaBoardSamplerSnapshot | None = None,
-                 fresh_training: bool = False, kind: str = "default"):
-        if kind != self.KIND:
-            raise ValueError(f"unknown sampler kind: {kind!r}")
+                 fresh_training: bool = False):
         domain.validate()
         self.domain = domain
         self.discrete_cardinalities, self.continuous_dims = domain.require_rectangular_shape()
         self.cfg = deepcopy(cfg) if cfg is not None else GammaBoardSamplerConfig(
-            save_path=save_path, module=module, orchestrator=orchestrator, parser=parser,
+            save_path=save_path, load_path=load_path, module=module, orchestrator=orchestrator, parser=parser,
             mapping=mapping, graph_properties=graph_properties, evaluator_metadata=evaluator_metadata)
-        self._input_discrete_cardinalities = list(self.discrete_cardinalities)
         self._input_continuous_dims = self.continuous_dims
         if self.cfg.mapping is not None:
             from glnis.core.parser import MetaDataParser
@@ -125,6 +124,7 @@ class GammaBoardSampler(Sampler):
             self.continuous_dims = self.mapping.continuous_dims_in or self.continuous_dims
         else:
             self.mapping = None
+
         self._all_discrete_cardinalities = self.discrete_cardinalities + (
             self.mapping.discrete_cardinalities if self.mapping is not None else [])
         self.num_discrete_dims = len(self._all_discrete_cardinalities)
@@ -134,35 +134,26 @@ class GammaBoardSampler(Sampler):
             discrete_cardinalities=tuple(int(self._all_discrete_cardinalities[i]) for i in self._sampled_discrete_indices),
             continuous_dims=self.continuous_dims,
             strata_dims=int(sum(i < getattr(domain, "strata_dims", 0) for i in self._sampled_discrete_indices)))
-        kwargs: dict[str, Any] = deepcopy(self.cfg.orchestrator or {})
-        orchestrator_kind = kwargs.pop("kind", Orchestrator.DEFAULT_KIND)
-        kwargs.update(module_kwargs=self.cfg.module, save_path=self.cfg.save_path)
+        orchestrator_kwargs: dict[str, Any] = deepcopy(self.cfg.orchestrator or {})
+        orchestrator_kind = orchestrator_kwargs.pop("kind", Orchestrator.DEFAULT_KIND)
+        orchestrator_kwargs.update(module_kwargs=self.cfg.module, save_path=self.cfg.save_path, load_path=self.cfg.load_path,)
+
         if snapshot is None:
-            self.orchestrator = Orchestrator.from_kind(orchestrator_kind, domain=self.orchestrator_domain, **kwargs)
+            self.orchestrator = Orchestrator.from_kind(orchestrator_kind, domain=self.orchestrator_domain, **orchestrator_kwargs)
         else:
-            if snapshot.kind != self.KIND:
-                raise ValueError("checkpoint sampler kind does not match requested kind")
             if snapshot.domain != domain.to_dict():
                 raise ValueError("checkpoint public domain does not match requested domain")
             if orchestrator_kind != snapshot.orchestrator_snapshot["kind"]:
                 raise ValueError("cannot change orchestrator kind while transferring a checkpoint")
             factory = Orchestrator.from_stage if fresh_training else Orchestrator.from_snapshot
-            self.orchestrator: Orchestrator = factory(snapshot=snapshot.orchestrator_snapshot, domain=self.orchestrator_domain, **kwargs) # type: ignore
+            self.orchestrator: Orchestrator = factory(snapshot=snapshot.orchestrator_snapshot, domain=self.orchestrator_domain, **orchestrator_kwargs) # type: ignore
+
         self.cfg.orchestrator = {"kind": self.orchestrator.KIND, **self.orchestrator.cfg.to_dict()} # type: ignore
         self.cfg.orchestrator.pop("save_path", None)
+        self.cfg.orchestrator.pop("load_path", None)
         self.cfg.orchestrator.pop("module_kwargs", None)
         self.pending_mapping_weights = (list(snapshot.pending_mapping_weights)
                                     if snapshot is not None and not fresh_training else [])
-
-    @classmethod
-    def _checkpoint_config(cls, snapshot, args, evaluator_metadata):
-        args = deepcopy(args or {})
-        if args.pop("kind", cls.KIND) != cls.KIND:
-            raise ValueError("unknown sampler kind")
-        config = _merge_config(snapshot.config, args)
-        if evaluator_metadata is not None:
-            config["evaluator_metadata"] = deepcopy(evaluator_metadata)
-        return GammaBoardSamplerConfig(**config)
 
     @classmethod
     def from_snapshot(cls, *, snapshot: Any, domain: Domain,
@@ -174,11 +165,14 @@ class GammaBoardSampler(Sampler):
         The checkpoint is read from its recorded source path regardless of the new output path.
         """
         snapshot = GammaBoardSamplerSnapshot.from_dict(snapshot)
-        cfg = cls._checkpoint_config(snapshot, init_args, evaluator_metadata)
         saved = GammaBoardSamplerConfig(**snapshot.config)
+        effective = _merge_config(saved.to_dict(), init_args or {})
+        if evaluator_metadata is not None:
+            effective["evaluator_metadata"] = deepcopy(evaluator_metadata)
+        cfg = GammaBoardSamplerConfig(**effective)
         for name in ("module", "mapping", "graph_properties", "parser"):
             if getattr(cfg, name) != getattr(saved, name):
-                raise ValueError(f"cannot override {name} during restore; use from_stage")
+                raise ValueError(f"cannot override {name} during restore; use from_stage for a fresh training run")
         return cls(domain=domain, cfg=cfg, snapshot=snapshot)
 
     @classmethod
@@ -191,8 +185,13 @@ class GammaBoardSampler(Sampler):
         belong to the new stage. The proposal architecture and mapping stay compatible.
         """
         snapshot = GammaBoardSamplerSnapshot.from_dict(source_state)
-        cfg = cls._checkpoint_config(snapshot, init_args, evaluator_metadata)
         saved = GammaBoardSamplerConfig(**snapshot.config)
+        cfg = _merge_config(saved.to_dict(), _merge_config(source_args, init_args or {}))
+        # An output belongs to the new stage only when explicitly configured.
+        cfg["save_path"] = (init_args or {}).get("save_path")
+        if evaluator_metadata is not None:
+            cfg["evaluator_metadata"] = deepcopy(evaluator_metadata)
+        cfg = GammaBoardSamplerConfig(**cfg)
         for name in ("module", "mapping", "graph_properties", "parser"):
             if getattr(cfg, name) != getattr(saved, name):
                 raise ValueError(f"stage handoff cannot change {name}")
@@ -201,7 +200,7 @@ class GammaBoardSampler(Sampler):
     def snapshot(self) -> Any:
         self.orchestrator.cfg.save_path = self.cfg.save_path # type: ignore
         return asdict(GammaBoardSamplerSnapshot(
-            kind=self.KIND, config=self.cfg.to_dict(),
+            config=self.cfg.to_dict(),
             orchestrator_snapshot=self.orchestrator.snapshot().to_dict(),
             pending_mapping_weights=list(self.pending_mapping_weights), domain=self.domain.to_dict()))
 
@@ -312,15 +311,15 @@ class GammaBoardSampler(Sampler):
         return public, *method(auxiliary, xs_continuous)
 
     def diagnostics(self) -> dict[str, Any]:
-        return {"kind": self.KIND, "orchestrator": self.orchestrator.KIND,
+        return {"orchestrator": self.orchestrator.KIND,
                 **self.orchestrator.diagnostics()}
 
     @property
     def training_status(self):
         return self.orchestrator.training_status
 
-    def training_samples_remaining(self):
-        return self.orchestrator.training_samples_remaining()
-
     def persisted_output(self) -> Any:
         return None
+
+    def checkpoint_committed(self, *, snapshot: Any) -> None:
+        self.orchestrator.checkpoint_committed(snapshot=snapshot["orchestrator_snapshot"])

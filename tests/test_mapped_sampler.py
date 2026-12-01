@@ -161,13 +161,15 @@ def test_partition_changes_sample_weights_but_not_the_public_density(sampler_set
     np.testing.assert_allclose(sampler.pdf(before.xs_discrete, before.xs_continuous), density)
 
 
-def test_identity_preserves_a_nonuniform_proposal_density(sampler_settings, graph_settings):
+def test_identity_preserves_a_nonuniform_proposal_density(tmp_path, sampler_settings, graph_settings):
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 3),
+                                save_path=str(tmp_path / "sampler.pt"),
                                 mapping={"layer_cfgs": [{"kind": "identity"}]}, graph_properties=graph_settings,
                                 **sampler_settings)
     for _ in range(2):
         batch = sampler.generate(8)
         sampler.feedback(Feedback(1 + batch.xs_continuous.sum(axis=1)))
+    sampler.checkpoint_committed(snapshot=sampler.snapshot())
     batch = sampler.generate(4)
     density = sampler.pdf(batch.xs_discrete, batch.xs_continuous)
     np.testing.assert_allclose(density, sampler.orchestrator.pdf(batch.xs_discrete, batch.xs_continuous))

@@ -9,6 +9,8 @@ from glnis.core.nn.flow.continuous_flow import Flow
 from glnis.core.nn.flow.spline_transform import unconstrained_rational_quadratic_spline
 from glnis.core.nn.sampler_module import MixedFlow, SamplerModule
 
+pytestmark = pytest.mark.compile
+
 
 @pytest.mark.parametrize("discrete_first", [True, False])
 @pytest.mark.parametrize("cardinalities,continuous", [((), 3), ((2, 3), 3), ((2, 3), 0)])

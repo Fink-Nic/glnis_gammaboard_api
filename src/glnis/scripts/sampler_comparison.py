@@ -3,13 +3,9 @@
 
 from __future__ import annotations
 
-import glnis_runtime_bootstrap
-
-glnis_runtime_bootstrap.bootstrap()
-
 import argparse
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import gc
 from pathlib import Path
@@ -126,17 +122,17 @@ class SamplerCompData:
         if use_gpu is not None and type(use_gpu) is not bool:
             raise ValueError("use_gpu must be bool or None")
         snapshot = deepcopy(self.integrator_states.get(name))
-        if not isinstance(snapshot, dict) or not snapshot.get("orchestrator_snapshot", {}).get("save_path"):
+        if not isinstance(snapshot, dict) or not snapshot.get("orchestrator_snapshot", {}).get("destination"):
             raise ValueError(f"No checkpoint recorded for sampler {name!r}; enable comparison.save_checkpoints")
         if name not in self.run_configs:
             raise ValueError(f"No run configuration recorded for sampler {name!r}")
-        checkpoint = Path(snapshot["orchestrator_snapshot"]["save_path"]).expanduser()
+        checkpoint = Path(snapshot["orchestrator_snapshot"]["destination"]).expanduser()
         if not checkpoint.is_absolute():
             source = self._source_file or self.output_file
             if source is None:
                 raise ValueError("Relative checkpoint paths require the comparison file location")
             checkpoint = Path(source).parent / checkpoint
-        snapshot["orchestrator_snapshot"]["save_path"] = str(checkpoint.resolve())
+        snapshot["orchestrator_snapshot"]["destination"] = str(checkpoint.resolve())
         config = deepcopy(self.run_configs[name])
         if use_gpu is not None:
             config["sampler"]["orchestrator"]["use_gpu"] = use_gpu
@@ -209,7 +205,9 @@ def run_sampler_comp(
         print(f"Running {name} ({index}/{len(config.named_runs)})", flush=True)
         aggregator = None
         try:
-            aggregator = run_config.build()
+            # A comparison owns its per-run output paths. Do not publish to a
+            # shared sampler.save_path while completing an individual run.
+            aggregator = replace(run_config, sampler={**run_config.sampler, "save_path": None}).build()
             accumulator = aggregator.run()
             if index == 1:
                 data.target = deepcopy(aggregator.integrand.target)
@@ -225,7 +223,8 @@ def run_sampler_comp(
             if output_file is not None and config.save_checkpoints:
                 checkpoint_path = output_file.with_name(output_file.stem + "_checkpoints") / f"{index - 1:03d}.pt"
                 snapshot = deepcopy(aggregator.snapshot(checkpoint_path))
-                snapshot["orchestrator_snapshot"]["save_path"] = str(checkpoint_path.relative_to(output_file.parent))
+                snapshot["orchestrator_snapshot"]["destination"] = str(checkpoint_path.relative_to(output_file.parent))
+                snapshot["orchestrator_snapshot"]["temporary"] = None
                 data.integrator_states[name] = snapshot
                 data.artifact_paths.append(checkpoint_path)
             print(f"{name}: {len(aggregator.training_history)} training steps, "

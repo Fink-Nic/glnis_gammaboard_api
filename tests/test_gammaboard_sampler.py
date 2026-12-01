@@ -14,14 +14,18 @@ from gammaboard_sampler import GammaBoardSampler
     ((), 3), ((1,), 3), ((2,), 1), ((2, 3), 0), ((1, 2, 1, 3), 3), ((), 0),
 ])
 @pytest.mark.parametrize("discrete_first", [True, False])
-def test_sample_density_agreement_before_and_after_training(sampler_settings, cardinalities, continuous_dims, discrete_first):
+def test_sample_density_agreement_before_and_after_training(tmp_path, sampler_settings, cardinalities, continuous_dims, discrete_first):
     settings = deepcopy(sampler_settings)
     settings["module"]["discrete_dims_first"] = discrete_first
     if not cardinalities and not continuous_dims:
         settings["orchestrator"]["training_steps"] = 0
-    sampler = GammaBoardSampler(domain=RectangularDomain(cardinalities, continuous_dims), **settings)
+    sampler = GammaBoardSampler(domain=RectangularDomain(cardinalities, continuous_dims),
+                                save_path=str(tmp_path / "sampler.pt"), **settings)
     for _ in range(settings["orchestrator"]["training_steps"] + 1):
         batch = sampler.generate(8)
+        if batch is GenerationStatus.FINISHED:
+            sampler.checkpoint_committed(snapshot=sampler.snapshot())
+            batch = sampler.generate(8)
         assert batch.xs_discrete.shape == (len(batch.weights), len(cardinalities))
         assert batch.xs_continuous.shape == (len(batch.weights), continuous_dims)
         for index, size in enumerate(cardinalities):
@@ -35,7 +39,10 @@ def test_sample_density_agreement_before_and_after_training(sampler_settings, ca
 
 
 def test_defaults_and_generation_limits():
-    sampler = GammaBoardSampler(domain=RectangularDomain((2,), 1), orchestrator={"training_batch_size": 5, "use_gpu": False})
+    domain = RectangularDomain((2,), 1)
+    default = GammaBoardSampler(domain=domain, orchestrator={"use_gpu": False})
+    assert default.generate(2).training_remaining is None
+    sampler = GammaBoardSampler(domain=domain, orchestrator={"training_steps": 2, "training_batch_size": 5, "use_gpu": False})
     assert len(sampler.generate(2).weights) == 2
     assert len(sampler.generate(20).weights) == 3
     assert sampler.generate(1) is GenerationStatus.WAITING
@@ -56,7 +63,7 @@ def test_fragmented_signed_and_zero_training(sampler_settings, f64):
             batch = sampler.generate(size)
             values = -1 - batch.xs_continuous[:, 0] if step == 0 else np.zeros(size)
             sampler.feedback(Feedback(values))
-    assert sampler.orchestrator.training_status.abs_result.mean > 0
+    assert sampler.orchestrator.training_status.result.result.abs_result.mean > 0
     assert sampler.orchestrator.training_status.loss_history[-1] == 0.
     assert all(np.isfinite(loss) for loss in sampler.orchestrator.training_status.loss_history)
     assert sampler.orchestrator.training_status.generated_samples.dtype == (torch.float64 if f64 else torch.float32)
@@ -105,6 +112,7 @@ def test_invalid_feedback_does_not_corrupt_training(sampler_settings):
 
 
 def test_seed_covers_initialization_without_changing_global_defaults(sampler_settings):
+    sampler_settings["orchestrator"]["seed"] = 42
     dtype, device = torch.get_default_dtype(), torch.get_default_device()
     a = GammaBoardSampler(domain=RectangularDomain((2,), 2), **sampler_settings)
     b = GammaBoardSampler(domain=a.domain, **sampler_settings)

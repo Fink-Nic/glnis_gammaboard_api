@@ -1,6 +1,6 @@
 # type: ignore
 from collections.abc import Iterator, Mapping
-import functools
+import functools, itertools
 from dataclasses import asdict, dataclass, field
 from time import perf_counter
 from typing import Any, ClassVar, Dict, Iterable, List, Self
@@ -679,9 +679,138 @@ class Result:
 
 
 @dataclass
+class TrainingResult:
+    """
+    Holds the values of the training projection, including stable updates of the mean and error as new data points are added. Also provides methods
+    for combining results from different batches of samples, either using standard combination rules or stratified sampling combination rules.
+    Attributes:
+        n_points (int): The total number of points sampled.
+        total_time (float): The total time taken for the integration.
+        result (SinglePhaseResult): The result calculated on the training projection
+        abs_result (SinglePhaseResult): The result calculated on the absolute value of the training projection
+    """
+    n_points: int = 0
+    total_time: float = 0
+    result: SinglePhaseResult = field(default_factory=SinglePhaseResult)
+    abs_result: SinglePhaseResult = field(default_factory=SinglePhaseResult)
+
+    def combine_with(self: "TrainingResult", other: "TrainingResult") -> None:
+        self.n_points += other.n_points
+        self.total_time += other.total_time
+        self.result.combine_with(other.result)
+        self.abs_result.combine_with(other.abs_result)
+
+    def add_values(
+        self: "TrainingResult",
+        values: NDArray,
+        total_time: float = 0,
+    ) -> None:
+        n_points = values.size
+        self.n_points += n_points
+        self.total_time += total_time
+        self.result.combine_with(SinglePhaseResult.from_values(values, total_time))
+        self.abs_result.combine_with(SinglePhaseResult.from_values(np.abs(values), total_time))
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json_dict(cls, data: dict[str, Any]) -> "TrainingResult":
+        return cls(n_points=data["n_points"], total_time=data["total_time"],
+                   result=SinglePhaseResult(**data["result"]),
+                   abs_result=SinglePhaseResult(**data["abs_result"]))
+
+
+@dataclass
+class StratifiedTrainingResult:
+    """
+    Holds the results of the stratified training, including the number of points, total time taken, and the results for the real and
+    imaginary parts of the integral, as well as their absolute values. The results for each phase are stored in `SinglePhaseResult`
+    objects, which allow for stable updates of the mean and error as new data points are added. The StratifiedTrainingResult class also provides methods
+    for combining results from different batches of samples, either using standard combination rules or stratified sampling combination rules.
+    Attributes:
+        n_points (int): The total number of points sampled.
+        total_time (float): The total time taken for the integration.
+        result (TrainingResult): The result calculated on the real and imaginary parts of the integrand.
+    """
+    n_points: int = 0
+    total_time: float = 0
+    result: TrainingResult = field(default_factory=TrainingResult)
+    strat_cardinalities: tuple[int, ...] = field(default_factory=tuple)
+    _strat_dict: dict[tuple[int, ...], TrainingResult] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if len(self._strat_dict) == 0 and len(self.strat_cardinalities) > 0:
+            self._strat_dict = {
+                tuple(strat): TrainingResult()
+                for strat in itertools.product(*[range(card) for card in self.strat_cardinalities])
+            }
+
+    def combine_with(self: "StratifiedTrainingResult", other: "StratifiedTrainingResult") -> None:
+        self.n_points += other.n_points
+        self.total_time += other.total_time
+        self.result.combine_with(other.result)
+        for strat, res in other._strat_dict.items():
+            if strat in self._strat_dict:
+                self._strat_dict[strat].combine_with(res)
+            else:
+                self._strat_dict[strat] = TrainingResult.from_json_dict(res.to_json_dict())
+
+    def add_values(
+        self: "StratifiedTrainingResult",
+        values: NDArray,
+        strata: NDArray | None = None,
+        total_time: float = 0,
+    ) -> None:
+        n_points = values.size
+        self.n_points += n_points
+        self.total_time += total_time
+        self.result.add_values(values, total_time)
+        if strata is None:
+            return
+        for strat in np.unique(strata, axis=0):
+            mask = np.all(strata == strat, axis=1)
+            if mask.sum() > 0:
+                strat_values = values[mask]
+                if tuple(strat) in self._strat_dict:
+                    self._strat_dict[tuple(strat)].add_values(strat_values, total_time)
+                else:
+                    self._strat_dict[tuple(strat)] = TrainingResult()
+                    self._strat_dict[tuple(strat)].add_values(strat_values, total_time)
+
+    def iter_strata(self) -> Iterable[tuple[tuple[int, ...], TrainingResult]]:
+        for strat, res in self._strat_dict.items():
+            yield strat, res
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "n_points": self.n_points,
+            "total_time": self.total_time,
+            "result": self.result.to_json_dict(),
+            "strat_cardinalities": self.strat_cardinalities,
+            "strata_results": {
+                ",".join(map(str, strat)): res.to_json_dict()
+                for strat, res in self._strat_dict.items()
+            },
+        }
+
+    @classmethod
+    def from_json_dict(cls, json_dict: dict[str, Any]) -> "StratifiedTrainingResult":
+        return cls(
+            n_points=json_dict["n_points"],
+            total_time=json_dict["total_time"],
+            result=TrainingResult.from_json_dict(json_dict["result"]),
+            strat_cardinalities=tuple(json_dict["strat_cardinalities"]),
+            _strat_dict={tuple(map(int, strat.split(","))): TrainingResult.from_json_dict(res)
+                         for strat, res in json_dict["strata_results"].items()},
+        )
+    
+
+@dataclass
 class RectangularTrainingStatus:
     sample_dim: int
     training_batch_size: int
+    strat_cardinalities: tuple[int, ...] = field(default_factory=tuple)
     num_generated: int = 0
     num_ingested: int = 0
     total_trained_samples: int = 0
@@ -692,30 +821,27 @@ class RectangularTrainingStatus:
     loss_history: List[float | None] = field(default_factory=list)
     generated_samples: Tensor = None
     generated_probs: Tensor = None
+    generated_strata: NDArray | None = None
     ingested_weights: Tensor = None
-    result: SinglePhaseResult = field(default_factory=SinglePhaseResult)
-    abs_result: SinglePhaseResult = field(default_factory=SinglePhaseResult)
+    result: StratifiedTrainingResult = None
+    inference: bool = False
+    _strat_dim: int = 0
 
     def __post_init__(self):
-        if self.generated_samples is None:
-            self.generated_samples = torch.empty(
-                (self.training_batch_size, self.sample_dim), dtype=torch.float64
-            )
-        if self.generated_probs is None:
-            self.generated_probs = torch.empty(
-                (self.training_batch_size,), dtype=torch.float64
-            )
-        if self.ingested_weights is None:
-            self.ingested_weights = torch.empty(
-                (self.training_batch_size,), dtype=torch.float64
-            )
+        self._strat_dim = len(self.strat_cardinalities)
+        if self.result is None:
+            self.result = StratifiedTrainingResult(strat_cardinalities=self.strat_cardinalities)
+        if not self.inference:
+            self.set_training()
 
     def to(self, device: torch.device, dtype: torch.dtype) -> None:
+        if self.inference:
+            return
         self.generated_samples = self.generated_samples.to(device, dtype=dtype)
         self.generated_probs = self.generated_probs.to(device, dtype=dtype)
         self.ingested_weights = self.ingested_weights.to(device, dtype=dtype)
 
-    def add_generation_data(self, samples: Tensor, probs: Tensor) -> None:
+    def add_generation_data(self, samples: Tensor, probs: Tensor, stratum: NDArray | None = None) -> None:
         if samples.shape != (len(probs), self.sample_dim):
             raise ValueError("generated samples and probabilities have incompatible shapes")
         n_samples = samples.shape[0]
@@ -725,6 +851,12 @@ class RectangularTrainingStatus:
         # Own every retained tensor, including complete training windows.
         self.generated_probs[self.num_generated:self.num_generated + n_samples].copy_(probs)
         self.generated_samples[self.num_generated:self.num_generated + n_samples, :].copy_(samples)
+        if stratum is not None and stratum.size > 0:
+            if self.generated_strata is None:
+                raise ValueError("No stratum data set on instantiation, but provided during training.")
+            if stratum.shape != (n_samples, self._strat_dim):
+                raise ValueError("generated_strata and stratum have incompatible shapes")
+            self.generated_strata[self.num_generated:self.num_generated + n_samples] = stratum
         self.num_generated += n_samples
         self.produced_batches += 1
 
@@ -741,12 +873,7 @@ class RectangularTrainingStatus:
 
         if self.test_ready_for_training() and n_weights > 0:
             values = self.ingested_weights.cpu().numpy(force=True) / self.generated_probs.cpu().numpy(force=True)
-            self.result.combine_with(SinglePhaseResult.from_values(
-                values=values,
-            ))
-            self.abs_result.combine_with(SinglePhaseResult.from_values(
-                values=np.abs(values),
-            ))
+            self.result.add_values(values, strata=self.generated_strata)
 
     def test_ready_for_training(self) -> bool:
         return self.num_generated == self.training_batch_size and self.num_ingested == self.training_batch_size
@@ -758,6 +885,80 @@ class RectangularTrainingStatus:
         self.num_generated = 0
         self.num_ingested = 0
         self.total_trained_samples += self.training_batch_size
+
+    def set_inference(self) -> None:
+        self.generated_probs = None
+        self.generated_samples = None
+        self.generated_strata = None
+        self.ingested_weights = None
+        self.inference = True
+
+    def set_training(self) -> None:
+        if self.generated_probs is None:
+            self.generated_probs = torch.empty(
+                (self.training_batch_size,), dtype=torch.float64
+            )
+        if self.generated_samples is None:
+            self.generated_samples = torch.empty(
+                (self.training_batch_size, self.sample_dim), dtype=torch.float64
+            )
+        if self.ingested_weights is None:
+            self.ingested_weights = torch.empty(
+                (self.training_batch_size,), dtype=torch.float64
+            )
+        if self.generated_strata is None and self._strat_dim > 0:
+            self.generated_strata = np.empty(
+                (self.training_batch_size, self._strat_dim), dtype=np.uint64
+            )
+        self.inference = False
+
+    def iter_strata(self, q_test: torch.Tensor) -> Iterable[tuple[tuple[int, ...], TrainingResult, Tensor, Tensor, Tensor]]:
+        if self.generated_strata is None:
+            raise ValueError("No stratum data set on instantiation, but requested during training.")
+        for strat, res in self.result._strat_dict.items():
+            mask = torch.as_tensor(np.all(self.generated_strata == strat, axis=1),
+                                   dtype=torch.bool, device=q_test.device)
+            f_true = torch.masked_select(self.ingested_weights, mask)
+            q_sample = torch.masked_select(self.generated_probs, mask)
+            _q_test = torch.masked_select(q_test, mask)
+            yield strat, res, f_true, q_sample, _q_test
+
+    def to_json_dict(self) -> dict[str, Any]:
+        json_dict = asdict(self)
+        json_dict.update(
+            result=self.result.to_json_dict() if self.result is not None else None,
+        )
+        for k in list(json_dict.keys()):
+            v = json_dict[k]
+            if isinstance(v, Tensor):
+                json_dict[k] = v.tolist()
+            if isinstance(v, np.ndarray):
+                json_dict[k] = v.tolist()
+            if v is None:
+                json_dict.pop(k)
+        return json_dict
+
+    @classmethod
+    def from_json_dict(cls, json_dict: dict[str, Any]) -> "RectangularTrainingStatus":
+        return cls(
+            sample_dim=json_dict["sample_dim"],
+            training_batch_size=json_dict["training_batch_size"],
+            strat_cardinalities=tuple(json_dict["strat_cardinalities"]),
+            num_generated=json_dict.get("num_generated", 0),
+            num_ingested=json_dict.get("num_ingested", 0),
+            total_trained_samples=json_dict.get("total_trained_samples", 0),
+            produced_batches=json_dict.get("produced_batches", 0),
+            produced_samples=json_dict.get("produced_samples", 0),
+            step=json_dict.get("step", 0),
+            last_loss=json_dict.get("last_loss"),
+            loss_history=json_dict.get("loss_history", []),
+            generated_samples=torch.as_tensor(json_dict["generated_samples"], dtype=torch.float64) if json_dict.get("generated_samples") is not None else None,
+            generated_probs=torch.as_tensor(json_dict["generated_probs"], dtype=torch.float64) if json_dict.get("generated_probs") is not None else None,
+            generated_strata=np.array(json_dict["generated_strata"], dtype=np.uint64) if json_dict.get("generated_strata") is not None else None,
+            ingested_weights=torch.as_tensor(json_dict["ingested_weights"], dtype=torch.float64) if json_dict.get("ingested_weights") is not None else None,
+            result=StratifiedTrainingResult.from_json_dict(json_dict["result"]) if json_dict.get("result") is not None else None,
+            inference=json_dict.get("inference", False),
+        )
 
 
 class BuildFromKind:

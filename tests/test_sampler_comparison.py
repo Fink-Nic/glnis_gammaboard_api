@@ -175,6 +175,7 @@ def test_failed_later_run_does_not_save_partial_comparison(monkeypatch, tmp_path
     assert not list((tmp_path / "results").glob("*.tmp"))
 
 
+@pytest.mark.process
 def test_cli_from_toml_saves_portable_pickle_and_can_replot(tmp_path):
     config = tmp_path / "compare.toml"
     config.write_text('''
@@ -251,7 +252,7 @@ def test_restore_requires_available_checkpoint_and_configuration(tmp_path):
         data.restore_aggregator("example")
     with pytest.raises(ValueError, match="use_gpu must be bool"):
         data.restore_aggregator("example", use_gpu="yes")
-    data.integrator_states["example"] = {"orchestrator_snapshot": {"save_path": "checkpoint.pt"}}
+    data.integrator_states["example"] = {"orchestrator_snapshot": {"destination": "checkpoint.pt"}}
     with pytest.raises(ValueError, match="No run configuration"):
         data.restore_aggregator("example")
     data.run_configs["example"] = {}
@@ -288,33 +289,28 @@ def test_completed_checkpoints_restore_proposals_and_survive_relocation(tmp_path
         return snapshot(aggregator, path)
 
     monkeypatch.setattr(SamplerAggregator, "snapshot", record_snapshot)
-    previous_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        data = run_sampler_comp(config)
-        assert not (tmp_path / "shared-must-not-be-written.pt").exists()
-        checkpoints = [Path(state["orchestrator_snapshot"]["save_path"]) for state in data.integrator_states.values()]
-        assert all(not path.is_absolute() for path in checkpoints)
-        assert [path.name for path in checkpoints] == ["000.pt", "001.pt", "002.pt"]
-        assert len(list((tmp_path / "results").glob("*.pkl"))) == int(save_data)
-        if save_data:
-            destination = tmp_path / "relocated"
-            shutil.move(str(tmp_path / "results"), destination)
-            data = load_comparison(destination / data.output_file.name)
-            assert data.output_file.parent == destination
-        else:
-            assert data.output_file is None
-        kinds = [GammaBoardSampler] * 3
-        for index, (name, sampler_type) in enumerate(zip(data.result, kinds, strict=True)):
-            aggregator = data.restore_aggregator(name, use_gpu=False)
-            assert type(aggregator.sampler) is sampler_type
-            assert aggregator.sampler.training_samples_remaining() is None
-            assert aggregator.sampler.training_status.step == 1
-            assert not aggregator.training_history and not aggregator.inference_history
-            discrete, expected_pdf = expected[index]
-            np.testing.assert_array_equal(aggregator.pdf(discrete, continuous), expected_pdf)
-            assert Path(aggregator.sampler.cfg.save_path).name == f"{index:03d}.pt"
-            del aggregator
-            gc.collect()
-    finally:
-        torch.set_num_threads(previous_threads)
+    data = run_sampler_comp(config)
+    assert not (tmp_path / "shared-must-not-be-written.pt").exists()
+    checkpoints = [Path(state["orchestrator_snapshot"]["destination"]) for state in data.integrator_states.values()]
+    assert all(not path.is_absolute() for path in checkpoints)
+    assert [path.name for path in checkpoints] == ["000.pt", "001.pt", "002.pt"]
+    assert len(list((tmp_path / "results").glob("*.pkl"))) == int(save_data)
+    if save_data:
+        destination = tmp_path / "relocated"
+        shutil.move(str(tmp_path / "results"), destination)
+        data = load_comparison(destination / data.output_file.name)
+        assert data.output_file.parent == destination
+    else:
+        assert data.output_file is None
+    kinds = [GammaBoardSampler] * 3
+    for index, (name, sampler_type) in enumerate(zip(data.result, kinds, strict=True)):
+        aggregator = data.restore_aggregator(name, use_gpu=False)
+        assert type(aggregator.sampler) is sampler_type
+        assert aggregator.sampler.training_status.inference
+        assert aggregator.sampler.training_status.step == 1
+        assert not aggregator.training_history and not aggregator.inference_history
+        discrete, expected_pdf = expected[index]
+        np.testing.assert_array_equal(aggregator.pdf(discrete, continuous), expected_pdf)
+        assert Path(aggregator.sampler.cfg.save_path).name == f"{index:03d}.pt"
+        del aggregator
+        gc.collect()

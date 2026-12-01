@@ -52,6 +52,33 @@ def test_module_configuration_has_one_adapter_route(sampler_settings):
             RunConfig.from_dict({"sampler": settings, "integrand": {"kind": "sine"}})
 
 
+@pytest.mark.parametrize("execution", [
+    pytest.param({"kind": "eager"}, id="eager"),
+    pytest.param({"kind": "torch_compile", "backend": "eager",
+                  "sample": {"dynamic": True}, "prob": {"dynamic": False}}, id="both-compiled"),
+    pytest.param({"kind": "torch_compile", "backend": "eager", "sample": False}, id="prob-compiled"),
+])
+def test_component_tables_reach_public_sampler_without_mutating_inputs(sampler_settings, execution):
+    # Exercise our configuration boundary, without reproducing GammaBoard's
+    # template parser or depending on example campaigns, launch paths or budgets.
+    sampler_settings["orchestrator"].update(execution=execution, scheduler=False, gpu_id=2,
+                                             loss={"kind": "variance", "normalize_across_training_steps": True})
+    sampler_settings["module"]["flow"]["subnet"].update(layers=3, units=16)
+    original = deepcopy(sampler_settings)
+    config = RunConfig.from_dict({"sampler": sampler_settings,
+                                  "integrand": {"kind": "sine", "continuous_dims": 3}})
+    sampler = config.build().sampler
+    assert sampler_settings == original
+    settings = sampler.orchestrator.cfg
+    assert settings.execution == execution
+    assert settings.scheduler is None
+    assert settings.gpu_id == 2
+    assert settings.loss == original["orchestrator"]["loss"]
+    assert settings.module_kwargs == original["module"]
+    subnet = sampler.orchestrator.module.continuous_flow.subnets[0]
+    assert subnet.cfg.layers == 3 and subnet.cfg.units == 16
+
+
 def test_toml_paths_are_relative_to_configuration(tmp_path, monkeypatch):
     source = tmp_path / "config.toml"
     source.write_text('''[sampler]

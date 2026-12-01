@@ -16,6 +16,8 @@ import zipfile
 
 import pytest
 
+pytestmark = pytest.mark.process
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_SUFFIXES = (".so", ".pyd", ".dll", ".dylib", ".a", ".rlib")
@@ -78,7 +80,6 @@ def _inspect_wheel(wheel: Path) -> None:
         for module in (
             "gammaboard_sampler.py",
             "run_sampler.py",
-            "glnis_runtime_bootstrap.py",
             "glnis/core/parser.py",
             "glnis/core/integrand.py",
             "glnis/core/mappings.py",
@@ -94,7 +95,7 @@ def _inspect_wheel(wheel: Path) -> None:
         dependencies = metadata.get_all("Requires-Dist", [])
         by_name = {}
         for requirement in dependencies:
-            name = re.match(r"[A-Za-z0-9_.-]+", requirement).group()
+            name = re.match(r"[A-Za-z0-9_.-]+", requirement).group() # type: ignore[union-attr]
             by_name[name.lower().replace("_", "-")] = requirement
         for name in ("symbolica", "pydot", "glnis-gammaloop-native"):
             assert 'extra == "gammaloop"' in by_name[name]

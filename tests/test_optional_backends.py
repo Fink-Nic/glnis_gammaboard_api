@@ -11,6 +11,7 @@ import pytest
 from glnis import _optional
 
 
+@pytest.mark.process
 def test_core_parser_and_explicit_mapping_do_not_import_optional_backends():
     # A fresh interpreter also catches accidental eager imports when other tests
     # have already cached parser or installed optional dependencies in sys.modules.

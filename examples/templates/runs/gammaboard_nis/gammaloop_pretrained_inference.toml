@@ -1,20 +1,20 @@
-# GammaLoop training followed by inference, adapted from gammaboard_os_ct's
-# madnis_gammaloop_train_sample card. Paths are relative to GammaBoard resources.
+# =============================================================================
+# Base runcard for a madnis training task followed by inference for a gammaloop
+# integrand. Default process is e+e- -> a* -> ttxh @ NLO for the graph GL30
+# =============================================================================
+
 name = '$(run_name:"epem_a_ttxh")_$(integrand_name:"NLO_MSbar")_$(seed:0)_$(graph_group:8)'
-target = { kind = "vector", components = { real = "$(target_real:-1.1848e-04)", imag = "$(target_imag:0.0)" } }
+target = { kind = "vector", components = '$(target:{ real = -1.1848e-04 })' }
 
 [replacements]
 run_name = "epem_a_ttxh"
-state_folder = "../../gammaloop_os_ct/gammaboard_states/distributions_comparison/NLO/state_NLO_MSbar"
-integrand_name = "NLO_MSbar"
+state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
+integrand_name = "NLO_OS"
 graph_group = 8
-target_real = -1.1848e-04
-target_imag = 0.0
+target = { real = -1.1848e-04 }
+sampler_command = ["../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+load_path = "/this_will_fail/non_exisiting_model_snapshot.pt" # Required to be overwritten
 seed = 0
-train_steps = 1_000
-train_batch_size = 10_000
-# Keep train_samples equal to train_steps * train_batch_size.
-train_samples = 10_000_000
 sample_samples = 1_000_000_000
 use_gpu = true
 gpu_id = "auto"
@@ -23,28 +23,8 @@ learning_rate = 0.001
 model_batch_size = 32_768
 evaluator_batch_size = 32_768
 max_generation_size = 262_144
-discrete_dims_first = true
-flow_permutations = "log"
-# Used for exchange/random permutations; log derives its block count from dims.
-flow_blocks = 6
-flow_layers = 4
-flow_units = 1024
-rqs_bins = 10
-rqs_bin_width = 3e-4
-rqs_bin_height = 5e-4
-rqs_bin_derivative = 1e-4
-discrete_embedding_dim = 64
-discrete_feedforward_dim = 64
-discrete_heads = 4
-discrete_layers = 1
-discrete_subnet_layers = 3
-discrete_subnet_units = 64
-loss = { kind = "kl_divergence", threshold = 30.0, normalize_across_training_steps = true }
-# T_max defaults to train_steps; scheduler = false disables it.
-scheduler = { kind = "cosineannealing", eta_min = 0.0 }
-execution = { kind = "eager" }
-# To compile, replace the execution line above with this complete table:
-# execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph = true, dynamic = true, mode = "default" }, prob = { fullgraph = true, dynamic = false, mode = "default" } }
+# Compiled by default. To disable, replace with execution = { kind = "eager" }.
+execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph = true, dynamic = true, mode = "default" }, prob = { fullgraph = true, dynamic = false, mode = "default" } }
 # Set either method to false to keep it eager. Static CUDA graphs use
 # sample = { fullgraph = true, dynamic = false, mode = "reduce-overhead" }
 # and the same mode for prob. Shapes/modes may each trigger compilation.
@@ -55,8 +35,8 @@ execution = { kind = "eager" }
 
 [evaluator]
 kind = "gammaloop"
-state_folder = "$(state_folder:../../gammaloop_os_ct/gammaboard_states/distributions_comparison/NLO/state_NLO_MSbar)"
-integrand_name = "$(integrand_name:NLO_MSbar)"
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
+integrand_name = "$(integrand_name:NLO_OS)"
 momentum_space = false
 graph_groups = ["$(graph_group:8)"]
 
@@ -65,32 +45,32 @@ read_only = true
 commands = []
 
 [[task_queue]]
-name = "train"
+name = "sample"
 kind = "sample"
 publish_result = false
-stop_condition = { max_samples = "$(train_samples:10_000_000)" }
+stop_condition = { max_samples = "$(train_samples:1_000_000_000_000)" }
 accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
 kind = "process_sampler"
-command = ["$resources/../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+command = '$(sampler_command:["../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
 cwd = "$resources/.."
 # Domain/evaluator_metadata are provided by GammaBoard, not args.
 
 [task_queue.sampler.config.args]
-save_path = 'integrations/madnis_checkpoints/$(run_name:"epem_a_ttxh")_$(integrand_name:"NLO_MSbar")_$(seed:0)_$(graph_group:8).pt'
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_OS")_$(graph_group:8)_$(seed:0).pt'
+load_path = '$(load_path:"/this_will_fail/non_exisiting_model_snapshot.pt")'
 
 [task_queue.sampler.config.args.orchestrator]
 kind = "rectangular"
 seed = "$(seed:0)"
-training_steps = "$(train_steps:1_000)"
-training_batch_size = "$(train_batch_size:10_000)"
+training_steps = 0
 max_batch_size = "$(model_batch_size:32_768)"
 use_gpu = "$(use_gpu:true)"
 gpu_id = '$(gpu_id:"auto")'
 use_f64 = "$(use_f64:true)"
 learning_rate = "$(learning_rate:0.001)"
-loss = '$(loss:{kind="kl_divergence"})'
+loss = '$(loss:{ kind = "kl_divergence", threshold = 30.0, normalize_across_training_steps = true, stratified=false, stratum_weights="variance" })'
 scheduler = '$(scheduler:{kind="cosineannealing"})'
 execution = '$(execution:{kind="eager"})'
 
@@ -107,7 +87,7 @@ blocks = "$(flow_blocks:6)"
 [task_queue.sampler.config.args.module.flow.subnet]
 kind = "mlp"
 layers = "$(flow_layers:4)"
-units = "$(flow_units:512)"
+units = "$(flow_units:1024)"
 
 [task_queue.sampler.config.args.module.flow.spline]
 kind = "rqs"
@@ -125,8 +105,8 @@ layers = "$(discrete_layers:1)"
 
 [task_queue.sampler.config.args.module.discrete.subnet]
 kind = "mlp"
-layers = "$(discrete_subnet_layers:4)"
-units = "$(discrete_subnet_units:512)"
+layers = "$(discrete_subnet_layers:3)"
+units = "$(discrete_subnet_units:64)"
 
 # With momentum_space=false the evaluator already parameterizes the hypercube.
 # For a momentum-space evaluator, enable an appropriate mapping explicitly:
@@ -135,19 +115,6 @@ units = "$(discrete_subnet_units:512)"
 # use_f128 = false
 # layer_cfgs = [{kind="spherical", conformal_scale=1.0}]
 # Graph data is then read from evaluator_metadata by the optional GammaLoop parser.
-
-[task_queue.queue_tuning]
-max_batch_size = "$(evaluator_batch_size:32_768)"
-max_generation_size = "$(max_generation_size:262_144)"
-
-[[task_queue]]
-name = "sample"
-kind = "sample"
-stop_condition = { max_samples = "$(sample_samples:1_000_000_000)" }
-# from_name restores the completed module, optimizer/status and RNG. This is
-# inference because the training horizon is complete; no fresh stage is needed.
-sampler = { from_name = "train" }
-accumulator = { config = "gammaloop" }
 
 [task_queue.queue_tuning]
 max_batch_size = "$(evaluator_batch_size:32_768)"

@@ -12,16 +12,6 @@ from glnis.core.integrand import SineIntegrand
 from glnis.core.sampler_aggregator import SamplerAggregator
 
 
-@pytest.fixture(autouse=True)
-def single_torch_thread():
-    previous = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        yield
-    finally:
-        torch.set_num_threads(previous)
-
-
 def run_config():
     return {
         "sampler": {
@@ -33,12 +23,42 @@ def run_config():
     }
 
 
+def test_local_training_without_a_destination_does_not_serialize(monkeypatch):
+    aggregator = SamplerAggregator.from_config(run_config())
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("A local run without a checkpoint destination must not serialize its model")
+
+    monkeypatch.setattr(torch, "save", forbidden)
+    aggregator.run()
+    assert aggregator.sampler.training_status.inference
+    assert len(aggregator.training_history) == 1
+    assert aggregator.accumulator.result.n_points == 16
+
+
+def test_local_training_publishes_one_configured_artifact(tmp_path):
+    config = run_config()
+    destination = tmp_path / "sampler.pt"
+    config["sampler"]["save_path"] = str(destination)
+    aggregator = SamplerAggregator.from_config(config)
+    aggregator.run()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["sampler.pt"]
+    original = destination.read_bytes()
+    metadata = aggregator.snapshot()
+    aggregator.run(mode="infer", inference_samples=8)
+    assert destination.read_bytes() == original
+    assert aggregator.accumulator.result.n_points == 24
+    restored = SamplerAggregator.from_snapshot(metadata, config)
+    for name, tensor in aggregator.sampler.orchestrator.module.state_dict().items():
+        torch.testing.assert_close(restored.sampler.orchestrator.module.state_dict()[name], tensor, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("typed_config", [False, True])
 def test_completed_run_pdf_and_checkpoint_recovery(tmp_path, typed_config):
     config = run_config()
     aggregator = SamplerAggregator.from_config(config)
     aggregator.run()
-    assert aggregator.sampler.training_samples_remaining() is None
+    assert aggregator.sampler.training_status.inference
     assert aggregator.pdf_continuous_dims == 2
     assert aggregator.pdf_discrete_cardinalities == []
     continuous = np.linspace(0.1, 0.9, 26).reshape(13, 2)
@@ -51,7 +71,9 @@ def test_completed_run_pdf_and_checkpoint_recovery(tmp_path, typed_config):
     np.testing.assert_array_equal(discrete, original_discrete)
     checkpoint = aggregator.snapshot(tmp_path / "checkpoints" / "sampler.pt")
     assert aggregator.sampler.cfg.save_path is None
-    assert checkpoint["orchestrator_snapshot"]["save_path"] == str(tmp_path / "checkpoints" / "sampler.pt")
+    assert checkpoint["orchestrator_snapshot"]["destination"] == str(tmp_path / "checkpoints" / "sampler.pt")
+    assert (tmp_path / "checkpoints" / "sampler.pt").is_file()
+    assert not list((tmp_path / "checkpoints").glob("*.tmp"))
     np.testing.assert_equal(histories, (aggregator.training_history, aggregator.inference_history))
 
     # Recovery constructs only the saved model; no freshly initialized flow is
@@ -62,8 +84,8 @@ def test_completed_run_pdf_and_checkpoint_recovery(tmp_path, typed_config):
         accumulator=aggregator.accumulator,
     )
     assert type(recovered.sampler) is type(aggregator.sampler)
-    assert recovered.sampler.training_samples_remaining() is None
-    assert recovered.sampler.cfg.save_path == checkpoint["orchestrator_snapshot"]["save_path"]
+    assert recovered.sampler.training_status.inference
+    assert recovered.sampler.cfg.save_path == checkpoint["orchestrator_snapshot"]["destination"]
     assert recovered.accumulator is aggregator.accumulator
     assert recovered.training_history == recovered.inference_history == []
     np.testing.assert_allclose(recovered.pdf(discrete, continuous), expected, rtol=1e-13)
@@ -86,7 +108,7 @@ class ServiceSampler:
 
     def snapshot(self):
         self.calls.append(self.cfg.save_path)
-        return {"orchestrator_snapshot": {"save_path": self.cfg.save_path}}
+        return {"orchestrator_snapshot": {"destination": self.cfg.save_path}}
 
 
 def service_aggregator():
@@ -153,7 +175,7 @@ def test_snapshot_requires_a_path_and_restores_path_after_failure(tmp_path):
         aggregator.snapshot()
     original = str(tmp_path / "configured.pt")
     aggregator.sampler.cfg.save_path = original
-    assert aggregator.snapshot() == {"orchestrator_snapshot": {"save_path": original}}
+    assert aggregator.snapshot() == {"orchestrator_snapshot": {"destination": original}}
 
     def fail():
         raise OSError("checkpoint write failed")

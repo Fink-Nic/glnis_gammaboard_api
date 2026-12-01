@@ -6,19 +6,32 @@ Sources: [adapter snapshots](../../src/gammaboard_sampler.py),
 
 ## Checkpoint contents
 
-`sampler.snapshot()` requires `save_path`. It returns JSON-safe metadata and
-atomically writes a binary PyTorch checkpoint to that path.
+`sampler.snapshot()` requires `save_path`. It prepares a binary PyTorch checkpoint
+in a temporary file beside that destination and returns JSON-safe metadata.
+After the metadata is saved, `sampler.checkpoint_committed(snapshot=snapshot)`
+atomically replaces the destination with the prepared file. GammaBoard sends
+this acknowledgement; direct Python callers must send it themselves.
 
 | Location | Contents |
 | --- | --- |
 | Adapter metadata | Adapter kind/configuration, public domain, orchestrator snapshot reference, pending mapping weights |
-| Orchestrator metadata | Orchestrator kind, binary source path, normalized configuration |
-| Binary checkpoint | Serialized module, training buffers/status, optimizer state, scheduler state, CPU and used CUDA RNG states |
+| Orchestrator metadata | Kind, `destination`, prepared `temporary` path, configuration, training buffers/status, CPU and used CUDA RNG states |
+| Binary checkpoint | Serialized module, optimizer state, scheduler state |
 
 The module is serialized with its Python class. Moving or renaming implementation
 classes may require a checkpoint migration. Loading uses PyTorch/pickle and is
 appropriate only for trusted files. A path is a mutable checkpoint destination:
-saving again there replaces the previous binary state.
+saving again there replaces the previous binary state. A successful stage keeps
+one binary artifact. Older metadata within that stage is not an independent
+recovery point after another checkpoint replaces the binary; use a fresh stage
+with its own destination to retain a separate proposal.
+
+Inference prepares its binary once, including for a fresh inference-only stage.
+Repeated inference snapshots reuse the prepared file until acknowledgement and
+the published destination afterward. A changed output destination is materialized
+once as well. The final training snapshot switches the live sampler to inference
+only after the write succeeds; a failed write removes its temporary file and can
+be retried without losing training buffers.
 
 Mappings are reconstructed from adapter configuration. If their graph data come
 from GammaLoop metadata rather than explicit `graph_properties`, the state and
@@ -32,6 +45,7 @@ Given a sampler configured with a checkpoint path:
 
 ```python
 snapshot = sampler.snapshot()
+sampler.checkpoint_committed(snapshot=snapshot)
 restored = GammaBoardSampler.from_snapshot(
     snapshot=snapshot,
     domain=sampler.domain,
@@ -56,10 +70,15 @@ overridden through `init_args`:
 | `max_batch_size` | orchestrator | Generation/forward-pass chunk limit |
 | `execution` | orchestrator | Eager/compiled policy and per-method compiler settings |
 
-The binary state is read from `snapshot["orchestrator_snapshot"]["save_path"]`,
+The binary state is read from `snapshot["orchestrator_snapshot"]["destination"]`,
 even when the future output path changes. To relocate a standalone checkpoint,
 update that source reference. Comparison restoration resolves its relative
 checkpoint references automatically.
+
+Exact recovery assumes that destination has been published and still contains
+the binary corresponding to this metadata. A missing destination retains the
+current initialization-from-configuration behavior; the prepared temporary file
+is not used as a recovery source.
 
 Changing proposal architecture, mapping, parser/graph configuration, or training
 settings is rejected during exact recovery. Metadata must contain the current
@@ -108,6 +127,16 @@ A stage keeps compatible proposal parameters and inherits source settings, with
 optimizer, scheduler, and a new draw sequence seeded by the effective stage seed.
 Source pending feedback is discarded. It works with a fresh or previously
 trained source proposal. Set `training_steps=0` for an inference stage.
+Set the new stage's `save_path` explicitly to save it. Omitting it creates an
+in-memory stage without inheriting the source output path; using the source's
+destination is rejected. The new destination need not exist yet.
+
+For a proposal-only handoff without source snapshot metadata, construct a new
+sampler with top-level `load_path="checkpoints/source.pt"` and a separate
+`save_path`. The orchestrator loads compatible proposal parameters and creates
+fresh training buffers, optimizer/scheduler and draw state from the new settings.
+`load_path` is not a recovery source for `from_snapshot()`; exact recovery continues
+to read the snapshot's recorded destination.
 
 The orchestrator explicitly selects training/evaluation mode from the new stage's
 training status. Starting fresh training on a saved evaluation-mode module returns
@@ -121,9 +150,12 @@ inherits configuration from the required snapshot metadata.
 
 ## Verification and local services
 
-[Checkpoint tests](../../tests/test_sampler_checkpoints.py) cover pending feedback,
-JSON metadata, precise continuation, runtime/precision overrides, atomic writes,
-strict field names, and resetting a new stage. [Factory tests](../../tests/test_losses_and_schedulers.py)
+[Recovery tests](../../tests/test_sampler_checkpoints.py) cover pending feedback,
+JSON metadata, precise continuation, runtime/precision overrides and strict field
+names. [Stage tests](../../tests/test_sampler_stages.py) cover fresh training and
+proposal-only loading; [publication tests](../../tests/test_checkpoint_commit_protocol.py)
+cover atomic writes and artifact reuse. [Training-state tests](../../tests/test_training_status.py)
+cover owned buffers and exact stratified statistics. [Factory tests](../../tests/test_losses_and_schedulers.py)
 cover registered custom components through both lifecycle factories.
 
 The [local aggregator](../usage/local-runs.md#read-only-services) can save and

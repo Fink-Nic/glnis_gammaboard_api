@@ -5,7 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
 
+
+@pytest.mark.process
 def test_script_runs_default_toml_from_another_directory_and_exports_history(tmp_path):
     script = Path(__file__).with_name("run_from_toml.py").resolve()
     output = tmp_path / "history.json"

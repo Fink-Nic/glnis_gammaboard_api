@@ -8,6 +8,7 @@ from glnis.core.nn.losses import Loss, KLDivergence
 from glnis.core.nn.schedulers import Scheduler
 from glnis.core.nn.orchestrator import RectangularOrchestrator
 from glnis.utils.types import RectangularTrainingStatus
+from glnis.utils.types import SinglePhaseResult, TrainingResult, StratifiedTrainingResult
 from gammaboard_process import RectangularDomain
 from gammaboard_sampler import GammaBoardSampler
 
@@ -19,8 +20,10 @@ def test_losses_and_gradients_match_exact_categorical_objective(kind):
     q_sample = torch.tensor([.25, .75])[indices]
     logits = torch.tensor([.1, -.2], requires_grad=True)
     probability = logits.softmax(0)
-    status = SimpleNamespace(ingested_weights=target[indices], generated_probs=q_sample,
-                             abs_result=SimpleNamespace(mean=1.), result=SimpleNamespace(mean=1.))
+    status = SimpleNamespace(training_batch_size=4, _strat_dim=0,
+                             ingested_weights=target[indices], generated_probs=q_sample,
+                             result=StratifiedTrainingResult(result=TrainingResult(
+                                 result=SinglePhaseResult(mean=1.), abs_result=SinglePhaseResult(mean=1.))))
     actual = Loss.from_kwargs(kind=kind, normalize_across_training_steps=True)(status, probability[indices])
     if kind == "kl_divergence":
         expected = (target * (target.log() - probability.log())).sum()
@@ -32,6 +35,31 @@ def test_losses_and_gradients_match_exact_categorical_objective(kind):
     actual_gradient = torch.autograd.grad(actual, logits, retain_graph=True)[0]
     expected_gradient = torch.autograd.grad(expected, logits)[0]
     torch.testing.assert_close(actual_gradient, expected_gradient)
+
+
+@pytest.mark.parametrize("strategy", ["uniform", "mass", "variance"])
+def test_stratified_kl_has_the_expected_categorical_mass_gradient(strategy):
+    indices = torch.tensor([0, 0, 1, 1, 1, 1, 1, 1])
+    sampling_mass = torch.tensor([.25, .75])
+    target = torch.tensor([.4, .6])
+    status = RectangularTrainingStatus(1, len(indices), strat_cardinalities=(2,))
+    status.add_generation_data(indices[:, None].to(torch.float64), sampling_mass[indices],
+                               indices[:, None].numpy())
+    status.add_feedback_data(target[indices].numpy())
+    logits = torch.tensor([.1, -.2], requires_grad=True)
+    probability = logits.softmax(0)
+    loss = Loss.from_kwargs(kind="kl_divergence", stratified=True, stratum_weights=strategy)(status, probability[indices])
+    actual = torch.autograd.grad(loss, logits)[0]
+    if strategy == "mass":
+        # Absolute-mass weighting recovers the global categorical target.
+        expected = probability.detach() - target
+    elif strategy == "uniform":
+        # Batch-fraction weighting preserves the generation allocation.
+        expected = probability.detach() - sampling_mass
+    else:
+        # Constant contributions within each category have zero variance.
+        expected = torch.zeros_like(probability)
+    torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize("kind", ["kl_divergence", "rkl_divergence", "variance"])
@@ -100,6 +128,7 @@ def test_custom_factories_survive_restore_and_stage_transfer(tmp_path, sampler_s
                                             scheduler={"kind": ExperimentScheduler.KIND})
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 1), save_path=str(tmp_path / "custom.pt"), **sampler_settings)
     checkpoint = sampler.snapshot()
+    sampler.checkpoint_committed(snapshot=checkpoint)
     restored = GammaBoardSampler.from_snapshot(snapshot=checkpoint, domain=sampler.domain)
     stage = GammaBoardSampler.from_stage(source_state=checkpoint, source_args={}, init_args={}, domain=sampler.domain)
     for model in (restored, stage):

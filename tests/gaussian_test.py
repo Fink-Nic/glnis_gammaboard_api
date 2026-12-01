@@ -1,5 +1,6 @@
+# type: ignore
 from gammaboard_sampler import GammaBoardSampler
-from gammaboard_process import RectangularDomain, Feedback
+from gammaboard_process import GenerationStatus, RectangularDomain, Feedback, SampleBatch
 import numpy as np
 import json
 from numpy.typing import NDArray
@@ -62,12 +63,27 @@ def gaussian_eval(discrete: NDArray, continuous: NDArray) -> Feedback:
     return Feedback(jac.ravel()*np.exp(-(momentum**2).sum(axis=1) / sig**2 / 2) / norm_factor)
 
 
-def train(n: int, batch_size: int, sampler: GammaBoardSampler) -> None:
-    for _ in range(n):
-        batch_size = sampler.orchestrator._training_samples_remaining() or 0
-        samples = sampler.generate(batch_size)
+def train(sampler: GammaBoardSampler) -> None:
+    while True:
+        samples = sampler.generate(1000000)
+        if isinstance(samples, GenerationStatus):
+            if samples == GenerationStatus.FINISHED:
+                break
+            else:
+                continue
         res = gaussian_eval(samples.xs_discrete, samples.xs_continuous)
         sampler.feedback(res)
+
+def generate(sampler: GammaBoardSampler, max_samples: int) -> SampleBatch:
+    while True:
+        samples = sampler.generate(max_samples)
+        if isinstance(samples, GenerationStatus):
+            if samples == GenerationStatus.FINISHED:
+                sampler.snapshot()
+            else:
+                continue
+        else:
+            return samples
 
 
 if __name__ == "__main__":
@@ -92,6 +108,7 @@ if __name__ == "__main__":
     init_args.pop("kind", None)
     sampler = GammaBoardSampler(domain=domain, **init_args)
     snapshot = sampler.snapshot()
+    sampler.checkpoint_committed(snapshot=snapshot)
     snapshot_path = Path("snapshot.json")
     json.dump(snapshot, snapshot_path.open("w"))
 
@@ -109,20 +126,21 @@ if __name__ == "__main__":
         )
         print(f"============== STARTING RUN {run+1} ==============")
         print("Getting initial samples...")
-        samples = sampler.generate(sampler.orchestrator._training_samples_remaining() or 0)
+        samples = generate(sampler, 10000)
         feedback = gaussian_eval(samples.xs_discrete, samples.xs_continuous)
         res = feedback.values * samples.weights
         mean, std = res.mean(), res.std()
         print(f"Result before training: {mean} +- {std / np.sqrt(1000)}, RSD={std/mean}     TARGET: 1.0")
         sampler.feedback(feedback)
         print("Starting training...")
-        train(n=training_steps-1, batch_size=training_batch_size, sampler=sampler)
+        train(sampler=sampler)
         
         if run == n_runs - 1:
             snapshot = sampler.snapshot()
+            sampler.checkpoint_committed(snapshot=snapshot)
             json.dump(snapshot, snapshot_path.open("w"))
 
-        samples = sampler.generate(sampler.orchestrator._training_samples_remaining() or 10000)
+        samples = generate(sampler, 10000)
         res = gaussian_eval(samples.xs_discrete, samples.xs_continuous).values * samples.weights
         mean, std = res.mean(), res.std()
         print(f"Result after training: {mean} +- {std / np.sqrt(1000)}, RSD={std/mean}     TARGET: 1.0")
@@ -138,7 +156,7 @@ if __name__ == "__main__":
         domain=domain,
         init_args=init_args,
     )
-    samples = sampler.generate(sampler.orchestrator._training_samples_remaining() or 10000)
+    samples = generate(sampler, 10000)
     res = gaussian_eval(samples.xs_discrete, samples.xs_continuous).values * samples.weights
     mean, std = res.mean(), res.std()
     print(f"Result after training: {mean} +- {std / np.sqrt(1000)}, RSD={std/mean}     TARGET: 1.0")
