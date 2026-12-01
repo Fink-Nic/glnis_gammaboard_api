@@ -184,38 +184,39 @@ runtime data and are not stored in sampler checkpoints. GammaBoard's current
 300-second process request deadline still applies to first compilation; see
 [the process guide](../../docs/usage/gammaboard.md#compilation-and-the-process-deadline).
 
-## First UBELIX validation: still pending
+## UBELIX validation status
 
-No UBELIX access was available during this rewrite. Local tests check source
-freezing, Slurm command construction, scratch use, failure handling and atomic
-publication. They cannot establish the cluster's namespace/fakeroot policy,
-compute-node network access, filesystem layout, or NVIDIA driver compatibility.
+The corrected core CPU smoke checks passed on UBELIX on 2026-12-01 with
+Apptainer 1.5.5, Python 3.13 and PyTorch 2.14.1 / CUDA 12.6 wheels. Job `24229106`
+ran on `bnode014`: training, density checks and recovery after checkpoint
+acknowledgement passed inside the image. Injecting a failed sampler check made
+`apptainer test` return exit code 17, confirming that a successful native-import
+check cannot mask an earlier failure.
 
-The core image passed local CPU tests and compiled GPU training/checkpoint
-recovery on an NVIDIA A30 with PyTorch 2.14.1 / CUDA 12.6. Building on that NixOS
-host required temporary host mount setup and an apt UID workaround; neither is
-part of the cluster recipe. The unmodified recipe's rootless build on UBELIX
-and the optional native image remain unverified.
+The rootless core build and its bundled `apptainer test --cleanenv` also passed
+as job `24229102` on `bnode052`, publishing the updated `glnis.sif`. Its record is
+`artifacts/ubelix/build-45qv5tb6/build.json`; the injected-failure check logs are
+under `artifacts/ubelix/smoke-validation-_rnj9ozf/`.
 
-When access becomes available:
+UBELIX GPU execution, compilation and the optional native image remain
+unverified. Earlier local compiled GPU training/checkpoint recovery passed on
+an NVIDIA A30 with the same PyTorch/CUDA versions.
 
-1. Submit the core build first. Check the job actually runs on a compute node,
-   the log's scratch path has enough node-local disk space, and the record ends
-   in `completed`. Confirm Apptainer's normal fakeroot mode works with apt/pip.
-2. On a CPU allocation, run `apptainer test --cleanenv glnis.sif`. For the optional
-   backend, build the separate native profile, check its companion import, and
-   exercise a state-backed mapping with the actual GammaLoop state and license.
-3. Request one GPU, for example
+Remaining cluster checks:
+
+1. Build the optional native profile, check its companion import, and exercise
+   a state-backed mapping with the actual GammaLoop state and license.
+2. Request one GPU, for example
    `srun --account=gratis --partition=gpu --gres=gpu:rtx3090:1 --cpus-per-task=4 --mem=16G --time=00:20:00 --pty bash`.
    Confirm the current account/partition/type with the [GPU job guide](https://hpc-unibe-ch.github.io/runjobs/scheduled-jobs/gpus/).
-4. Record `nvidia-smi`, Slurm's `CUDA_VISIBLE_DEVICES`, the PyTorch/CUDA versions,
+3. Record `nvidia-smi`, Slurm's `CUDA_VISIBLE_DEVICES`, the PyTorch/CUDA versions,
    and `torch.cuda.get_arch_list()`. Forward the mask as above. Run
    `apptainer exec --cleanenv --nv glnis.sif glnis-check --device cuda:0`, then
    repeat with `--compile` and a persistent cache. A requested GPU check fails
    if CUDA is unavailable; it does not silently pass on CPU.
-5. Repeat the compiled check in a fresh container process using the same cache.
+4. Repeat the compiled check in a fresh container process using the same cache.
    Check checkpoint recovery, compiler startup cost and the GammaBoard deadline.
-6. Confirm data/checkpoint binds are writable where intended, and send a small
+5. Confirm data/checkpoint binds are writable where intended, and send a small
    GammaBoard training/inference task through the process protocol. Test a
    deliberately failed build and verify it leaves the previous SIF usable.
 

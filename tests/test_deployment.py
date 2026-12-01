@@ -133,6 +133,29 @@ def test_build_phase_refuses_to_run_without_slurm(deployment, monkeypatch):
 
 
 @pytest.mark.process
+def test_runtime_smoke_check_trains_and_recovers(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "ops/check_runtime.py")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "Sampler checks passed:" in completed.stdout
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("sampler_status,native_status", [(0, 0), (17, 0), (0, 23)])
+def test_image_smoke_check_propagates_failures(tmp_path, sampler_status, native_status):
+    for name, status in (("glnis-check", sampler_status), ("python", native_status)):
+        executable = tmp_path / name
+        executable.write_text(f"#!/bin/sh\nexit {status}\n")
+        executable.chmod(0o755)
+    script = (ROOT / "apptainer.def").read_text().partition("%test\n")[2].split("\n%", 1)[0]
+    completed = subprocess.run(
+        ["/bin/sh", "-c", script], capture_output=True, text=True,
+        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]})
+    assert completed.returncode == (sampler_status or native_status), completed.stdout + completed.stderr
+
+
+@pytest.mark.process
 def test_importing_entrypoints_does_not_patch_the_process_environment():
     completed = subprocess.run([sys.executable, "-c", '''
 import ctypes.util

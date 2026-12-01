@@ -58,5 +58,6 @@ From: python:3.13-slim-bookworm
 # Building needs no GPU or license. GPU/Inductor checks are separate, on an
 # allocated GPU node, using: apptainer exec --nv IMAGE glnis-check --device cuda:0 --compile
 %test
+    set -eu
     glnis-check
     python -c 'import importlib.util; from glnis._optional import gammaloop_native; spec=importlib.util.find_spec("glnis_gammaloop_native"); assert spec is None or gammaloop_native().health_check() == "glnis-gammaboard-api rust extension ok"'

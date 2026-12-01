@@ -39,6 +39,8 @@ def main():
         losses = sampler.orchestrator.training_status.loss_history
         assert len(losses) == 2 and np.isfinite(losses).all()
         snapshot = sampler.snapshot()
+        # Publish the prepared checkpoint, as GammaBoard does after accepting the snapshot.
+        sampler.checkpoint_committed(snapshot=snapshot)
         expected = sampler.generate(17)
         restored = GammaBoardSampler.from_snapshot(snapshot=snapshot, domain=sampler.domain)
         actual = restored.generate(17)
