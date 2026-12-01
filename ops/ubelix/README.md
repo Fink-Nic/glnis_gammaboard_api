@@ -198,25 +198,54 @@ as job `24229102` on `bnode052`, publishing the updated `glnis.sif`. Its record 
 `artifacts/ubelix/build-45qv5tb6/build.json`; the injected-failure check logs are
 under `artifacts/ubelix/smoke-validation-_rnj9ozf/`.
 
-UBELIX GPU execution, compilation and the optional native image remain
-unverified. Earlier local compiled GPU training/checkpoint recovery passed on
-an NVIDIA A30 with the same PyTorch/CUDA versions.
+GPU validation also passed on 2026-12-01: job `24229522` ran on `gnode30` with
+one NVIDIA GeForce RTX 4090 (compute capability 8.9), driver `590.48.01`, and
+the same PyTorch/CUDA versions. The allocation used account `gratis`, partition
+`gpu-invest`, QoS `job_gpu_preemptable`, four CPUs, 24 GB RAM and a 20-minute
+limit with `--no-requeue`. The regular `gpu` partition's gratis GPU quota was
+full. Check the current limits with `sqos`; the tested preemptable allocation
+can be interrupted by higher-priority jobs.
+
+The installed `glnis-check --device cuda:0` passed in eager mode and with
+`--compile`, then passed again in a fresh compiled process using the same
+compiler cache. Each run trained the small six-dimensional, three-category
+mixed proposal for two updates in float64, checked densities, published its
+checkpoint and recovered the same samples and weights. Slurm's device mask
+was forwarded into the container, which saw exactly one GPU. Only `--nv` and
+the writable home, temporary directory and cache binds were needed; no host
+CUDA module or additional driver-library bindings were used.
+
+| RTX 4090 check | Whole-process wall time |
+| --- | ---: |
+| Eager | 9.34 s |
+| Compiled, empty compiler cache | 87.33 s |
+| Compiled, fresh process using the populated cache | 29.09 s |
+
+These times include process startup, training and checkpoint recovery for the
+small smoke model. Measure campaign request latency with the actual network
+and batch sizes. Eager and compiled cache directories were isolated, since
+eager GPU operations can also populate Triton's cache.
+
+The tested image SHA-256 was
+`89ab9c2998704af040a696f63650a3635d2fff3dc557c6bbb05306f1807c46a4`.
+The temporary Slurm script, logs and caches are outside the repository under
+`/storage/homefs/nf15w069/glnis-validation/gpu-zq5_8937/`; the script is
+`gpu-check.sbatch` and the successful logs are `slurm-24229522.{out,err}`.
+Eager checks also passed on an H100 NVL in job `24229494` on `gnode27`; that job
+ended in `PREEMPTED` before compiled validation completed. H100 compilation
+and the optional native image remain unverified.
 
 Remaining cluster checks:
 
 1. Build the optional native profile, check its companion import, and exercise
    a state-backed mapping with the actual GammaLoop state and license.
-2. Request one GPU, for example
-   `srun --account=gratis --partition=gpu --gres=gpu:rtx3090:1 --cpus-per-task=4 --mem=16G --time=00:20:00 --pty bash`.
-   Confirm the current account/partition/type with the [GPU job guide](https://hpc-unibe-ch.github.io/runjobs/scheduled-jobs/gpus/).
-3. Record `nvidia-smi`, Slurm's `CUDA_VISIBLE_DEVICES`, the PyTorch/CUDA versions,
-   and `torch.cuda.get_arch_list()`. Forward the mask as above. Run
-   `apptainer exec --cleanenv --nv glnis.sif glnis-check --device cuda:0`, then
-   repeat with `--compile` and a persistent cache. A requested GPU check fails
-   if CUDA is unavailable; it does not silently pass on CPU.
-4. Repeat the compiled check in a fresh container process using the same cache.
-   Check checkpoint recovery, compiler startup cost and the GammaBoard deadline.
-5. Confirm data/checkpoint binds are writable where intended, and send a small
+2. Complete compiled validation on the H100 and check any other GPU types used
+   for campaigns. Confirm current allocations and limits with the
+   [gratis account guide](https://hpc-unibe-ch.github.io/runjobs/partitions/#gratis)
+   and [GPU job guide](https://hpc-unibe-ch.github.io/runjobs/scheduled-jobs/gpus/).
+3. Measure compilation and recovery for the campaign's actual network and batch
+   sizes, including GammaBoard's process deadline.
+4. Confirm data/checkpoint binds are writable where intended, and send a small
    GammaBoard training/inference task through the process protocol. Test a
    deliberately failed build and verify it leaves the previous SIF usable.
 
