@@ -5,6 +5,7 @@
 
 name = '$(run_name:"epem_a_ttxh")_$(integrand_name:"NLO_MSbar")_$(seed:0)_$(graph_group:8)'
 target = { kind = "vector", components = '$(target:{ real = -1.1848e-04 })' }
+target_error = '$(target_error:{})'
 
 [replacements]
 run_name = "epem_a_ttxh"
@@ -12,10 +13,11 @@ state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
 integrand_name = "NLO_OS"
 graph_group = 8
 target = { real = -1.1848e-04 }
-sampler_command = ["../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+target_error = {}
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
 seed = 0
-train_steps = 1_000
-train_batch_size = 10_000
+train_steps = 2_000
+train_batch_size = 5_000
 # Keep train_samples >= train_steps * train_batch_size. Set equal for accurate training task progression bar.
 train_samples = 1_000_000_000_000
 sample_samples = 1_000_000_000
@@ -75,7 +77,7 @@ accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
 kind = "process_sampler"
-command = '$(sampler_command:["../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
+command = '$(sampler_command:["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
 cwd = "$resources/.."
 # Domain/evaluator_metadata are provided by GammaBoard, not args.
 

@@ -13,7 +13,7 @@ state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
 integrand_name = "NLO_OS"
 graph_group = 8
 target = { real = -1.1848e-04 }
-sampler_command = ["../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
 seed = 0
 train_steps = 1_000
 train_batch_size = 10_000
@@ -76,7 +76,7 @@ accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
 kind = "process_sampler"
-command = $(sampler_command:["../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])
+command = $(sampler_command:["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])
 cwd = "$resources/.."
 # Domain/evaluator_metadata are provided by GammaBoard, not args.
 

@@ -44,12 +44,12 @@ accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
 kind = "process_sampler"
-command = ["$resources/../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
 cwd = "$resources/.."
 # SampleBatch.training_remaining requests feedback only while training.
 
 [task_queue.sampler.config.args]
-save_path = 'integrations/madnis_checkpoints/gg_hhh_1L'
+save_path = 'artifacts/gammaboard_nis_checkpoints/gg_hhh_1L/stratified_$(seed:0).pt'
 
 [task_queue.sampler.config.args.orchestrator]
 seed = "$(seed:0)"
