@@ -10,15 +10,15 @@ target = { kind = "vector", components = '$(target:{ real = -1.1848e-04 })' }
 [replacements]
 run_name = "epem_a_ttxh"
 state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
-integrand_name = "NLO_OS"
+integrand_name = "NLO"
 graph_group = 8
 target = { real = -1.1848e-04 }
 sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
 seed = 0
-train_steps = 1_000
-train_batch_size = 10_000
+train_steps = 2_000
+train_batch_size = 5_000
 # Keep train_samples >= train_steps * train_batch_size. Set equal for accurate training task progression bar.
-train_samples = 1_000_000_000_000
+train_samples = 10_000_000
 sample_samples = 1_000_000_000
 use_gpu = true
 gpu_id = "auto"
@@ -46,11 +46,13 @@ discrete_subnet_units = 64
 loss = { kind = "kl_divergence", threshold = 30.0, normalize_across_training_steps = true, stratified=false, stratum_weights="variance" }
 # T_max defaults to train_steps; scheduler = false disables it.
 scheduler = { kind = "cosineannealing", eta_min = 0.0 }
-# Compiled by default. To disable, replace with execution = { kind = "eager" }.
+# execution = { kind = "eager" }
+# Eager by default. To enable compilation, replace with
 execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph = true, dynamic = true, mode = "default" }, prob = { fullgraph = true, dynamic = false, mode = "default" } }
 # Set either method to false to keep it eager. Static CUDA graphs use
 # sample = { fullgraph = true, dynamic = false, mode = "reduce-overhead" }
 # and the same mode for prob. Shapes/modes may each trigger compilation.
+# Constructor sets options["fallback_random"]=true by default, to enable double precision rng when using compilation
 # GammaBoard currently hardcodes 300 seconds PER REQUEST, with no card override.
 # Compilation is lazy (first generation/feedback), and must fit that deadline.
 # Reuse a persistent TORCHINDUCTOR_CACHE_DIR in the worker environment, or keep
@@ -59,7 +61,7 @@ execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph
 [evaluator]
 kind = "gammaloop"
 state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
-integrand_name = "$(integrand_name:NLO_OS)"
+integrand_name = "$(integrand_name:NLO)"
 momentum_space = false
 graph_groups = ["$(graph_group:8)"]
 
@@ -81,7 +83,7 @@ cwd = "$resources/.."
 # Domain/evaluator_metadata are provided by GammaBoard, not args.
 
 [task_queue.sampler.config.args]
-save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_OS")_$(graph_group:8)_$(seed:0).pt'
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_OS")/graph_group_$(graph_group:8)_seed_$(seed:0).pt'
 
 [task_queue.sampler.config.args.orchestrator]
 kind = "rectangular"

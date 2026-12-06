@@ -48,7 +48,6 @@ commands = [
   "set model aEWM1=132.507",
   "set model Gf=1.166390e-05",
   "set model MZ=91.188",
-
 ]
 
 [[command_blocks]]
@@ -130,7 +129,7 @@ momenta = [
 	],
 ]
 helicities = [
-    "summed_averaged",
+  "summed_averaged",
 	"summed_averaged",
 ]
 
@@ -262,7 +261,7 @@ quantity = "PT"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-82, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 82]
+clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
@@ -273,7 +272,7 @@ quantity = "E"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-82, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 82]
+clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
@@ -284,7 +283,7 @@ quantity = "y"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-82, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 82]
+clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
@@ -295,7 +294,7 @@ quantity = "eta"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-82, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 82]
+clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
@@ -306,7 +305,7 @@ quantity = "CosTheta"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-82, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 82]
+clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
@@ -316,7 +315,7 @@ computation = "count"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-82, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 82]
+clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
@@ -382,84 +381,11 @@ computation = "scalar"
 pdgs = [25,]
 quantity = "CosTheta"
 '""",
-# """set process -p epem_a_ttxh -i LO_semi_inclusive string '
-#
-# [quantities.higgs_cos_theta]
-# type = "particle"
-# computation = "scalar"
-# pdgs = [25,]
-# quantity = "CosTheta"
-#
-# [quantities.higgs_energy]
-# type = "particle"
-# computation = "scalar"
-# pdgs = [25,]
-# quantity = "E"
-#
-# '"""
 ]
 
 [[command_blocks]]
 name = "set_differential_observables_single"
 commands = ["""set process -p epem_a_ttxh -i "$(integrand_name:LO_GL0)" string '
-
-[observables.integral]
-title = "xs"
-type_description = "AL,LO"
-quantity = "integral"
-phase = "real"
-kind = "discrete"
-domain = { type = "single_bin" }
-labels = { type = "custom", labels = ["total integral"] }
-
-[observables.graph_id]
-title = "graph"
-type_description = "AL,LO"
-quantity = "graph_id"
-phase = "real"
-kind = "discrete"
-domain = { type = "graph_ids" }
-labels = { type = "graph_name" }
-
-# [observables.graph_0_orientation_id]
-# title = "graph 0 orientation"
-# type_description = "AL,LO"
-# quantity = "orientation_id"
-# selections = ["graph_0_only"]
-# phase = "real"
-# kind = "discrete"
-# domain = { type = "orientation_ids" }
-# labels = { type = "orientation" }
-#
-# [observables.graph_1_orientation_id]
-# title = "graph 1 orientation"
-# type_description = "AL,LO"
-# quantity = "orientation_id"
-# selections = ["graph_1_only"]
-# phase = "real"
-# kind = "discrete"
-# domain = { type = "orientation_ids" }
-# labels = { type = "orientation" }
-#
-# [observables.graph_0_lmb_channel_id]
-# title = "graph 0 lmb channel"
-# type_description = "AL,LO"
-# quantity = "lmb_channel_id"
-# selections = ["graph_0_only"]
-# phase = "real"
-# kind = "discrete"
-# domain = { type = "lmb_channel_ids" }
-# labels = { type = "lmb_channel_edge_ids" }
-#
-# [observables.graph_1_lmb_channel_id]
-# title = "graph 1 lmb channel"
-# type_description = "AL,LO"
-# quantity = "lmb_channel_id"
-# selections = ["graph_1_only"]
-# phase = "real"
-# kind = "discrete"
-# domain = { type = "lmb_channel_ids" }
-# labels = { type = "lmb_channel_edge_ids" }
 
 # Higgs observables
 
@@ -643,41 +569,3 @@ kind = "discrete"
 domain = { type = "explicit_range", min = 0, max = 1 }
 
 '"""]
-
-[[command_blocks]]
-name = "set_differential_selectors"
-commands = ["""set process -p epem_a_ttxh -i LO string '
-
-# [selectors.graph_0_only]
-# quantity = "graph_id"
-# active = false
-# selector = "discrete_range"
-# min = 0
-# max = 0
-#
-# [selectors.graph_1_only]
-# quantity = "graph_id"
-# active = false
-# selector = "discrete_range"
-# min = 1
-# max = 1
-
-'""",
-# """set process -p epem_a_ttxh -i LO_semi_inclusive string '
-#
-# [selectors.higgs_energy_cut]
-# quantity = "higgs_energy"
-# selector = "value_range"
-# entry_selection = "leading_only"
-# min = 250.0
-# max = 500.0
-#
-# [selectors.higgs_cos_theta_cut]
-# quantity = "higgs_cos_theta"
-# selector = "value_range"
-# entry_selection = "leading_only"
-# min = -0.6
-# max = 0.6
-#
-# '"""
-]

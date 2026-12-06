@@ -1,13 +1,13 @@
 # =============================================================================
 # Base runcard for a madnis training task followed by inference for a gammaloop
-# integrand. Default process is e+e- -> a* -> ttxh @ NLO for the graph GL30
+# integrand of the process e+e- -> a* -> ttxh @ NNLO for the graph GL638
 # =============================================================================
 
 name = 'epem_a_ttxh_NNLO_GL638'
 
 [replacements]
 run_name = "epem_a_tth"
-state_folder = "states/gammaboard_nis/epem_a_ttxh/NNLO/GL638/state"
+state_folder = "states/gammaboard_nis/epem_a_ttxh/NNLO/GL638/state_lmb"
 integrand_name = "NNLO"
 sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
 seed = 0
@@ -47,6 +47,7 @@ execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph
 # Set either method to false to keep it eager. Static CUDA graphs use
 # sample = { fullgraph = true, dynamic = false, mode = "reduce-overhead" }
 # and the same mode for prob. Shapes/modes may each trigger compilation.
+# Constructor sets options["fallback_random"]=true, to enable double precision rng when using compilation
 # GammaBoard currently hardcodes 300 seconds PER REQUEST, with no card override.
 # Compilation is lazy (first generation/feedback), and must fit that deadline.
 # Reuse a persistent TORCHINDUCTOR_CACHE_DIR in the worker environment, or keep
@@ -55,7 +56,7 @@ execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph
 [evaluator]
 kind = "gammaloop"
 state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
-integrand_name = "$(integrand_name:NLO_OS)"
+integrand_name = "$(integrand_name:NNLO)"
 momentum_space = false
 
 [evaluator.preprocessing]
@@ -66,7 +67,7 @@ commands = []
 name = "train"
 kind = "sample"
 publish_result = false
-stop_condition = { max_samples = "$(train_samples:1_000_000_000_000)" }
+stop_condition = { max_samples = "$(train_samples:20_000_000)" }
 accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]

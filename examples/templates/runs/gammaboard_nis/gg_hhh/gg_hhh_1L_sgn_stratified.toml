@@ -3,17 +3,15 @@
 # =============================================================================
 
 replacements = {
-    run_name = "epem_a_ttxh",
     seed = 0,
     state_folder = "states/showcase/gg_hhh",
     target_real = 5.4660399e-6,
     target_imag = 1.892036e-6,
     sample_samples = 10_000_000,
-    train_steps = 400,
-    train_batch_size = 5_000,
+    train_steps = 1_000,
+    train_batch_size = 2_000,
     train_samples = 2_000_000,
-    cuda_id = 0,
-    max_batch_size = 32_768,
+    max_batch_size = 262_144,
     max_generation_size = 262_144,
     flow_layers = 3,
     flow_units = 512,
@@ -23,7 +21,7 @@ replacements = {
     rqs_bin_derivative = 1e-4,
 }
 
-name = 'gg_hhh_1L_madnis'
+name = 'gg_hhh_1L_neural_flow_sgn_stratified'
 target = { kind = "vector", components = { real = "$(target_real:5.4660399e-6)", imag = "$(target_imag:1.892036e-6)" } }
 
 [evaluator]
@@ -39,7 +37,7 @@ commands = []
 name = "train"
 kind = "sample"
 publish_result = false
-stop_condition = { max_samples = "$(train_samples:20_000_000)" }
+stop_condition = { max_samples = "$(train_samples:2_000_000)" }
 accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
@@ -49,14 +47,14 @@ cwd = "$resources/.."
 # SampleBatch.training_remaining requests feedback only while training.
 
 [task_queue.sampler.config.args]
-save_path = 'artifacts/gammaboard_nis_checkpoints/gg_hhh_1L/model_$(seed:0).pt'
+save_path = 'artifacts/gammaboard_nis_checkpoints/gg_hhh/1L/stratified_$(seed:0).pt'
 
 [task_queue.sampler.config.args.orchestrator]
 seed = "$(seed:0)"
-training_steps = "$(train_steps:2_000)"
-training_batch_size = "$(train_batch_size:10_000)"
+training_steps = "$(train_steps:1_000)"
+training_batch_size = "$(train_batch_size:2_000)"
 use_gpu = true
-cuda_id = "$(cuda_id:0)"
+cuda_id = "auto"
 
 [task_queue.sampler.config.args.sampler.flow_config]
 layers = "$(flow_layers:4)"
@@ -67,16 +65,22 @@ min_bin_height = "$(rqs_bin_height:5e-4)"
 min_bin_derivative = "$(rqs_bin_derivative:1e-4)"
 
 [task_queue.queue_tuning]
-max_batch_size = "$(max_batch_size:32_768)"
+max_batch_size = "$(max_batch_size:262_144)"
 max_generation_size = "$(max_generation_size:262_144)"
+
+[task_queue.sampler.config.stratification]
+kind = "voronoi"
+domain = { rectangular = { strata_dims = 1, discrete_cardinalities = [2], continuous_dims = 0 } }
+centers = { "0" = [-1.0, 0.0], "1" = [1.0, 0.0] }
+scales = [1.0, 0.001]
 
 [[task_queue]]
 name = "sample"
 kind = "sample"
-stop_condition = { max_samples = "$(sample_samples:1_000_000_000)" }
+stop_condition = { max_samples = "$(sample_samples:10_000_000)" }
 sampler = { from_name = "train" }
 accumulator = { config = "gammaloop" }
 
 [task_queue.queue_tuning]
-max_batch_size = "$(max_batch_size:32_768)"
+max_batch_size = "$(max_batch_size:262_144)"
 max_generation_size = "$(max_generation_size:262_144)"

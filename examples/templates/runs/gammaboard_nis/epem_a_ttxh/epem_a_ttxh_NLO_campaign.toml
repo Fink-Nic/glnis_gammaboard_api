@@ -1,0 +1,76 @@
+# Diagram-decomposed ttH@NLO integration campaign. GammaLoop's generated ttH NLO
+# state contains 11 Integrands (NLO_GL00, NLO_GL02, ... , NLO_GL30) with a shared observable
+# definition. Each child samples one group with its own mixed flow; the parent
+# continuously adds their complex estimates and every compatible histogram bin.
+# Targets taken from the raised propagator paper 2203.11038.
+
+kind = "integration_campaign"
+name = "epem-a-ttxh-NLO-OS-campaign"
+target = { kind = "vector", components = { real = -1.315e-4 } }
+target_error = { real = 1.007e-06 }
+
+[replacements]
+state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
+
+[child_replacements]
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
+integrand_name = "NLO"
+train_samples = 10_000_000
+train_steps = 2_000
+train_batch_size = 5_000
+
+[child_run]
+file = "gammaboard_nis/gammaloop_train_sample.toml"
+
+[stop_condition]
+max_total_samples = 10_000_000_000
+
+[allocation]
+min_samples_per_child = 30_000_000
+allocation_window_samples = 10_000_000
+max_active_runs = 2
+
+[[children]]
+name = "GL00"
+replacements = { graph_group = 5, target = {real=3.1908e-05}, target_error = {real=3.510e-08}, seed = 16 }
+
+[[children]]
+name = "GL02"
+replacements = { graph_group = 10, target = {real=-2.5040e-06}, target_error = {real=1.377e-07}, seed = 17 }
+
+[[children]]
+name = "GL06"
+replacements = { graph_group = 7, target = {real=-2.4706e-04}, target_error = {real=1.433e-07}, seed = 18 }
+
+[[children]]
+name = "GL08"
+replacements = { graph_group = 9, target = {real=-3.2336e-06}, target_error = {real=5.174e-09}, seed = 19 }
+
+[[children]]
+name = "GL10"
+replacements = { graph_group = 4, target = {real=4.7475e-05}, target_error = {real=4.605e-08}, seed = 20 }
+
+[[children]]
+name = "GL12"
+replacements = { graph_group = 6, target = {real=5.5828e-05}, target_error = {real=2.736e-08}, seed = 21 }
+
+[[children]]
+name = "GL18"
+replacements = { graph_group = 0, target = {real=1.3472e-04}, target_error = {real=9.700e-07}, seed = 22 }
+
+[[children]]
+name = "GL20"
+replacements = { graph_group = 2, target = {real=2.0875e-04}, target_error = {real=1.336e-07}, seed = 23 }
+
+[[children]]
+name = "GL22"
+replacements = { graph_group = 3, target = {real=-9.1283e-05}, target_error = {real=3.743e-08}, seed = 24 }
+
+[[children]]
+name = "GL26"
+replacements = { graph_group = 1, target = {real=-1.4765e-04}, target_error = {real=9.007e-08}, seed = 25 }
+
+[[children]]
+name = "GL30"
+replacements = { graph_group = 8, target = {real=-1.1848e-04}, target_error = {real=4.976e-08}, seed = 26 }

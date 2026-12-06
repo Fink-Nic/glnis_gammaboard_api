@@ -1,3 +1,4 @@
+# type: ignore
 """Compare eager and compiled sampler methods; no production settings are changed.
 
 Run from the checkout with its editable environment, for example:

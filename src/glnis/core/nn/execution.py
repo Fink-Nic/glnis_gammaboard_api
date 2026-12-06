@@ -21,8 +21,8 @@ class SamplerExecution(BuildFromKind):
 @dataclass
 class TorchCompileConfig(Config):
     backend: str = "inductor"
-    sample: dict | bool = field(default_factory=dict)
-    prob: dict | bool = field(default_factory=dict)
+    sample: dict | bool = False
+    prob: dict | bool = False
 
     def __post_init__(self):
         if not isinstance(self.backend, str) or not self.backend:
@@ -33,6 +33,7 @@ class TorchCompileConfig(Config):
                 raise ValueError(f"execution.{name} must be a table or boolean")
             if options is not False:
                 options = {} if options is True else deepcopy(options)
+                options["options"] = {"fallback_random": True, **options.get("options", {})}
                 setattr(self, name, {"fullgraph": True, "dynamic": dynamic, **options})
 
 

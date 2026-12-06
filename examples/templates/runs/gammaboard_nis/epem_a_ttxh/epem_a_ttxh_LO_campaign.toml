@@ -1,0 +1,41 @@
+# Diagram-decomposed ttH@NLO integration campaign. GammaLoop's generated ttH NLO
+# state contains 2 Integrands (LO_GL0, LO_GL1) with a shared observable
+# definition. Each child samples one group with its own mixed flow; the parent
+# continuously adds their complex estimates and every compatible histogram bin.
+# Targets taken from the raised propagator paper 2203.11038.
+
+kind = "integration_campaign"
+name = "epem-a-ttxh-NLO-OS-campaign"
+target = { kind = "vector", components = { real = 1.56345e-03 } }
+target_error = { real = 1.007e-06 }
+
+[replacements]
+state_folder = "states/gammaboard_nis/epem_a_ttxh/LO/state"
+child_run_file = "gammaboard_nis/gammaloop_train_sample.toml"
+
+[child_replacements]
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
+train_samples = 5_000_000
+train_steps = 1_000
+train_batch_size = 5_000
+sample_samples = 50_000_000
+graph_group = 0
+
+[child_run]
+file = "gammaboard_nis/gammaloop_train_sample.toml"
+
+[stop_condition]
+max_total_samples = 110_000_000
+
+[allocation]
+allocation_window_samples = 10_000_000
+max_active_runs = 2
+
+[[children]]
+name = "E.2"
+replacements = { integrand_name = "LO_GL0", target = {real=9.4622e-04}, target_error = {real=4.1e-07}, seed = 67 }
+
+[[children]]
+name = "E.1"
+replacements = { integrand_name = "LO_GL1", target = {real=6.17234e-04}, target_error = {real=5.9e-08} , seed = 21 }
