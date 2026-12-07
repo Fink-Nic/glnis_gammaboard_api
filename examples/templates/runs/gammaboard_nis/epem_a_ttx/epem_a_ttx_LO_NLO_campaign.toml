@@ -5,7 +5,7 @@
 # Targets taken from the raised propagator paper 2203.11038.
 
 kind = "integration_campaign"
-name = "epem-a-ttxh-NLO-OS-campaign"
+name = "epem-a-ttxh-LO-NLO-OS-campaign"
 target = { kind = "vector", components = { real = 0.7002073 } }
 target_error = { real = 4.7e-05 }
 
@@ -34,14 +34,15 @@ min_samples_per_child = 30_000_000
 allocation_window_samples = 10_000_000
 max_active_runs = 2
 
+# LO
 [[children]]
 name = "A.1"
 replacements = { integrand_name = "LO", graph_group = 0, target = {real=5.3374348056e-01}, target_error = {real=5.87118e-06}, seed = 16 }
 
+# NLO
 [[children]]
 name = "B.1"
 replacements = { integrand_name = "NLO", graph_group = 0, target = {real=9.7204530929e-02}, target_error = {real=3.30495e-05}, seed = 17 }
-
 [[children]]
 name = "B.2"
 replacements = { integrand_name = "NLO", graph_group = 1, target = {real=6.9257338770e-02}, target_error = {real=3.39361e-05}, seed = 18 }

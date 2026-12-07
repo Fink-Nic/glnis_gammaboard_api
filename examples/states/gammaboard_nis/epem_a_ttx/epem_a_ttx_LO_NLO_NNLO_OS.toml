@@ -62,7 +62,7 @@
 # adjacent self-energy; GL63/65/67: crossed/nested/successive self-energy chords.
 #
 # v1 caveats, intentionally not silently repaired:
-# - Figure 13/Table 4 label two successive graphs D.7. Here D.8 means the
+# - Figure 13/Table 4 label two successive graphs D.7 and D.7 bar.Here D.8 means the
 #   second occurrence. GL55/56 are assigned to that photon-exchange-related
 #   pair by convention, not by numerically distinguishing the two targets.
 #   NNLO left/right symmetrization is disabled to retain both separate groups.

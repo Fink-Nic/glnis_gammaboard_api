@@ -74,7 +74,9 @@ name = "train"
 kind = "sample"
 publish_result = false
 stop_condition = { max_samples = "$(train_samples:1_000_000_000_000)" }
-accumulator = { config = "gammaloop" }
+accumulator = { config = { kind = "vector", components = ["real", "imag"], training_projection = { kind = "component", name = "real" }, moments = 4 } }
+# For training tasks, prefer the vector accumulator no observable data needs to be a transfered and accumulated in small batches.
+# accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
 kind = "process_sampler"

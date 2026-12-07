@@ -3,6 +3,7 @@
 Build or install a worker using the [project README](../../README.md). The worker
 entry point is `glnis-gammaboard-sampler`, also available as `python -u -m run_sampler`.
 It speaks the GammaBoard process protocol; it is not an interactive integration CLI.
+The setup of the existing examples is described in the [examples README](../../examples/README.md).
 
 ## Select a worker command
 

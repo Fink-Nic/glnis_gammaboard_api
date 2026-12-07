@@ -28,7 +28,7 @@ Generate a state from the **GammaBoard checkout**, replacing `PATH/TO/card.toml`
 with the copied card's path:
 
 ```bash
-nix develop .#gammaloop --command just prepare-gammaloop-custom \
+nix develop .#gammaloop --command just prepare-gammaloop \
   --cwd resources \
   --card states/gammaboard_nis/PATH/TO/card.toml \
   --command "run generate"
