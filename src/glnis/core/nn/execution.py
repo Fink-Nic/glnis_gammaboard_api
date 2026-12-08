@@ -53,6 +53,7 @@ class TorchCompileExecution(SamplerExecution):
                 # Preserve the arithmetic used by our compilation benchmarks
                 # across Triton's default change, while honoring user overrides.
                 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+            options.pop("mode", None) # Need to update pytorch to support both mode and options
             setattr(self, name, torch.compile(getattr(module, name), **options))
             self.cuda_graphs |= options["backend"] == "inductor" and (
                 options.get("mode") in ("reduce-overhead", "max-autotune")

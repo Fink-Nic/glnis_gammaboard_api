@@ -12,10 +12,11 @@ Symbolica and Pydot. It can take substantially longer to build.
 
 ## Submit from the login node
 
-Clone the sampler next to GammaBoard on shared storage:
+Clone the sampler next to GammaBoard on shared storage. Replace `PROJECT` with
+your shared project directory:
 
 ```bash
-cd /storage/research/itp_localunitaritydata/<your-parent-directory>
+cd /storage/research/itp_localunitaritydata/PROJECT
 git clone https://github.com/Fink-Nic/glnis_gammaboard_api.git
 cd glnis_gammaboard_api
 module load Python
@@ -26,7 +27,7 @@ python3 ubelix.py
 
 The login node only freezes source files and calls `sbatch`. Image creation is
 performed by the batch job on a CPU compute node. As in GammaBoard's
-`ops/ubelix/gbops/builds.py`, the queued build uses an immutable source archive
+`ops/slurm/gbops/builds.py`, the queued build uses an immutable source archive
 and a frozen copy of the build helper; edits and branch changes after submission
 do not affect it. Unpacking and container assembly use the job's `TMPDIR`, or
 local `/tmp` when unset. Only source archives, records, downloads and finished
@@ -43,7 +44,7 @@ hours. Override the allocation or output as needed:
 
 ```bash
 python3 ubelix.py --cpus 8 --mem 64G --time 04:00:00
-python3 ubelix.py --account <account> --partition <partition> --qos <qos>
+python3 ubelix.py --account ACCOUNT --partition PARTITION --qos QOS
 python3 ubelix.py --with-gammaloop --time 06:00:00 --output glnis-gammaloop.sif
 ```
 
@@ -55,14 +56,16 @@ Nix files, a virtual environment, generated physics states, or credentials.
 
 ## Monitor and publish
 
-Submission prints the job ID and exact build-record path. For example:
+Submission prints the job ID and exact build-record path. Replace `JOB_ID` and
+`BUILD_IDENTIFIER` below with those values:
 
 ```bash
-squeue -j <job-id>
-tail -f logs/slurm/build/glnis-build-<job-id>.out
-tail -f logs/slurm/build/glnis-build-<job-id>.err
-sacct -j <job-id> --format=JobID,State,ExitCode,Elapsed,MaxRSS
-cat artifacts/ubelix/build-<identifier>/build.json
+BUILD_JOB_ID=JOB_ID
+squeue -j "$BUILD_JOB_ID"
+tail -f "logs/slurm/build/glnis-build-$BUILD_JOB_ID.out"
+tail -f "logs/slurm/build/glnis-build-$BUILD_JOB_ID.err"
+sacct -j "$BUILD_JOB_ID" --format=JobID,State,ExitCode,Elapsed,MaxRSS
+cat artifacts/ubelix/build-BUILD_IDENTIFIER/build.json
 ```
 
 The record moves from `submitted` to `running`, then `completed` or `failed`.
@@ -155,17 +158,27 @@ UBELIX network-storage paths must be bound explicitly. Resolve symlinks and bind
 the actual project directory, rather than just `/scratch` or `/storage`. See
 [UBELIX's filesystem-binding instructions](https://hpc-unibe-ch.github.io/runjobs/scheduled-jobs/container-jobs/#binding-network-file-systems-in-the-container).
 
-For a GammaBoard workspace and sampler checkout that are siblings, use:
+For a process sampler launched directly in its allocation, use explicit paths
+visible to the GammaBoard sampler node, for example:
 
 ```toml
-command = ["apptainer", "exec", "--cleanenv", "--nv", "--bind", "$resources/../..:$resources/../..", "$resources/../../glnis_gammaboard_api/glnis.sif", "glnis-gammaboard-sampler"]
+command = ["apptainer", "exec", "--cleanenv", "--nv", "--bind", "/shared/project/checkpoints:/checkpoints", "--pwd", "/checkpoints", "/shared/project/images/glnis.sif", "glnis-gammaboard-sampler"]
 cwd = "$resources/.."
 ```
 
-Resolve/adjust the parent path for the actual cluster layout. Bind any physics
-states or checkpoint directories outside that parent separately. The
-[baseline card](../../examples/templates/runs/gammaloop_train_sample.toml) uses a
-virtual-environment command; replace just that command to select the image.
+Create the host checkpoint directory and set sampler `save_path` to a distinct
+path under `/checkpoints`. The provider's `--pwd` overrides the outer process cwd.
+Bind other required inputs separately. In the
+[baseline card](../../examples/templates/runs/gammaboard_nis/gammaloop_train_sample.toml),
+replace `sampler_command` and adjust checkpoint paths in the deployed copy; for a
+campaign, place the shared command in `child_replacements`.
+
+For a local GammaBoard controller with Slurm sampler/evaluator nodes, follow
+[GammaBoard's hybrid workflow](../../../gammaboard/ops/hybrid/README.md#optional-move-the-sampler-into-slurm).
+Its `/gb-process-sampler` wrapper supplies the nested container invocation and
+`/checkpoints` bind. Do not assume outer-container resource or cache mounts carry
+into the provider. Keep this guide as the image/GPU/cache reference, and that guide
+as the node submission/connection reference.
 
 Compilation also needs a writable cache. Reuse it across workers of the same
 software/device setup, for example:

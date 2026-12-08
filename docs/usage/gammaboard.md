@@ -1,163 +1,171 @@
 # Running with GammaBoard
 
-Build or install a worker using the [project README](../../README.md). The worker
-entry point is `glnis-gammaboard-sampler`, also available as `python -u -m run_sampler`.
-It speaks the GammaBoard process protocol; it is not an interactive integration CLI.
-The setup of the existing examples is described in the [examples README](../../examples/README.md).
+Install the sampler using the [project README](../../README.md), then follow the
+[example-resource setup](../../examples/README.md). `glnis-gammaboard-sampler`
+(`python -u -m run_sampler`) is a process-protocol entry point: GammaBoard starts it
+and exchanges framed requests on stdin/stdout. It is not a standalone integration
+command and waits for requests when launched by itself.
 
-## Select a worker command
+GammaBoard owns run/task scheduling and evaluators. This project supplies the
+sampler and its Python/ML environment. For deployment topology, use GammaBoard's
+[local/Slurm overview](../../../gammaboard/docs/hybrid-slurm.md). Cross-repository
+links here assume a sibling checkout named `gammaboard`; this sampler checkout
+can be named `gammaboard_nis`, `glnis_gammaboard_api`, or something else.
 
-For a sibling checkout named `glnis_gammaboard_api`, examples of GammaBoard process
-launch settings are:
+## Choose where the sampler runs
+
+| Sampler runtime | What the run card launches | Setup |
+| --- | --- | --- |
+| Local virtual environment | Absolute installed `glnis-gammaboard-sampler` path | [Python installation](../../README.md#python-installation) |
+| Local Nix runtime | Absolute `result/bin/python -u -m run_sampler` | [Nix builds](../../README.md#nix-builds-and-editable-development) |
+| Process-provider container | `apptainer exec ... glnis.sif glnis-gammaboard-sampler` | [Sampler image guide](../../ops/ubelix/README.md) |
+| Hybrid Slurm sampler node | `/gb-process-sampler glnis-gammaboard-sampler` | [GammaBoard remote-sampler workflow](../../../gammaboard/ops/hybrid/README.md#optional-move-the-sampler-into-slurm) |
+
+These fields belong inside the sampling task's `[task_queue.sampler.config]`:
 
 ```toml
-command = ["$resources/../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+kind = "process_sampler"
+command = ["/absolute/sampler/.venv/bin/glnis-gammaboard-sampler"]
 cwd = "$resources/.."
 ```
 
-For a Nix runtime built into `result`:
+For Nix, replace `command` with:
 
 ```toml
-command = ["$resources/../../glnis_gammaboard_api/result/bin/python", "-u", "-m", "run_sampler"]
-cwd = "$resources/.."
+command = ["/absolute/sampler/result/bin/python", "-u", "-m", "run_sampler"]
 ```
 
-For the Apptainer image:
+For a provider container launched directly by the sampler node:
 
 ```toml
-command = ["apptainer", "exec", "--cleanenv", "--nv", "--bind", "$resources/../..:$resources/../..", "$resources/../../glnis_gammaboard_api/glnis.sif", "glnis-gammaboard-sampler"]
-cwd = "$resources/.."
+command = ["apptainer", "exec", "--cleanenv", "--nv", "--bind", "/host/checkpoints:/checkpoints", "--pwd", "/checkpoints", "/host/images/glnis.sif", "glnis-gammaboard-sampler"]
 ```
 
-Adjust paths to the actual checkout layout. `--nv` exposes the host GPU driver
-and devices; the image supplies PyTorch's CUDA runtime. Use a GPU allocation when
-requesting CUDA execution. With `--cleanenv`, forward the allocation's mask in the
-worker job: `export APPTAINERENV_CUDA_VISIBLE_DEVICES="$CUDA_VISIBLE_DEVICES"`.
-Forward `CUDA_DEVICE_ORDER` the same way when the job sets it.
-Forward `SYMBOLICA_LICENSE` using `APPTAINERENV_SYMBOLICA_LICENSE` only when the
-optional native backend is needed. The [UBELIX guide](../../ops/ubelix/README.md)
-covers these settings, compiler caches, and storage bindings.
+Replace the paths and create the host checkpoint directory first. The image and
+host bind source must be visible from the sampler node; a path on your laptop is
+not automatically available on Slurm. If the node itself runs in a container,
+both outer and inner binds matter. The hybrid wrapper handles this layout using
+`HYBRID_SAMPLER_IMAGE` and `HYBRID_SAMPLER_STATE`; use that workflow instead of
+assuming an outer `/gb-resources` mount is inherited by the provider.
 
-## Supply process arguments
+Use `--nv` with a GPU allocation and forward its device mask through `--cleanenv`
+as described in the [canonical UBELIX guide](../../ops/ubelix/README.md#gpu-runtime-what-is-needed).
+For CPU execution, omit `--nv` and set `use_gpu=false`. Compiler caches also need
+explicit writable binds. An absolute venv executable still inherits the worker's
+environment; test imports in that environment when diagnosing Python/library errors.
 
-GammaBoard supplies `domain` and `evaluator_metadata`. The process `args` object
-contains arguments accepted by `GammaBoardSampler`, for example this JSON object:
+## Process arguments and paths
 
-```json
-{
-  "save_path": "checkpoints/sampler.pt",
-  "orchestrator": {
-    "kind": "rectangular",
-    "training_steps": 10,
-    "training_batch_size": 128,
-    "loss": {"kind": "kl_divergence"}
-  },
-  "module": {"kind": "mixed flow"}
-}
+GammaBoard supplies `domain` and `evaluator_metadata`. The process `args` table is
+passed directly to `GammaBoardSampler`; it has no local-run `[sampler]` wrapper.
+For example, inside one sampling task:
+
+```toml
+[task_queue.sampler.config.args]
+save_path = "/checkpoints/run-001/train.pt"
+module = { kind = "mixed flow" }
+
+[task_queue.sampler.config.args.orchestrator]
+kind = "rectangular"
+training_steps = 10
+training_batch_size = 128
+use_gpu = false
+execution = { kind = "eager" }
+loss = { kind = "kl_divergence" }
 ```
 
-There is no local-run `[sampler]` wrapper around this object. See the
-[configuration overview](../configuration/README.md) for the two nesting conventions.
-Process arguments pass through directly: relative paths such as `save_path` are
-relative to the configured worker `cwd`, rather than automatically relative to
-a local TOML file.
+Use a real writable path for the selected runtime. The example `/checkpoints`
+path is the container mount above; local processes need a local path instead.
+See the [configuration overview](../configuration/README.md) for the complete schema.
 
-## Training and recovery
+| Field | Resolution |
+| --- | --- |
+| Evaluator `state_folder` | GammaBoard evaluator's configured resource roots |
+| `command` and `cwd` | GammaBoard expands `$resources` to the worker's first resource root; absolute paths avoid checkout-name assumptions |
+| Sampler `args.save_path`, `load_path` | Paths seen by the sampler; relative values use its actual process cwd, including any container `--pwd` |
+| Campaign `child_run.file` / `children.run.file` | Definition base directory, before replacement expansion; see [resource setup](../../examples/README.md#validate-and-submit) |
 
-Each draw reports `training_remaining` while training. GammaBoard then supplies
-one raw feedback value per sample, with optional requested/actual stratum
-assignments. The sampler applies mapping corrections internally. Do not enable
-an additional evaluator-side importance-weight correction for training.
+`$resources` is not recursively expanded inside sampler `args`. Give independent
+training runs distinct checkpoint destinations. The sampler's binary checkpoint
+files must survive worker/job replacement; a database backup alone does not
+contain them.
 
-A completed training window advances the optimizer. Generation reports `WAITING`
-when a full window is outstanding, and inference draws stop requesting feedback
-once training completes. See [sampling and feedback](../implementation/sampling-and-feedback.md).
+## Select and submit a run
 
-GammaBoard uses `from_snapshot()` for recovery and `from_stage()` for stage
-transfer. Their different state and override rules are documented in
-[checkpoints and stages](../implementation/checkpoints-and-stages.md).
+The templates live under [templates/runs/gammaboard_nis](../../examples/templates/runs/gammaboard_nis/):
+
+- [Training then inference](../../examples/templates/runs/gammaboard_nis/gammaloop_train_sample.toml)
+  and its [sign-stratified variant](../../examples/templates/runs/gammaboard_nis/gammaloop_train_sample_sgn_stratified.toml).
+- [Pretrained inference](../../examples/templates/runs/gammaboard_nis/gammaloop_pretrained_inference.toml).
+- Process-specific cards/campaigns under [epem_a_ttxh](../../examples/templates/runs/gammaboard_nis/epem_a_ttxh/),
+  [epem_a_ttx](../../examples/templates/runs/gammaboard_nis/epem_a_ttx/), and
+  [gg_hhh](../../examples/templates/runs/gammaboard_nis/gg_hhh/).
+
+Treat graph indices, targets, budgets and runtime paths as example settings.
+Match them to the state actually generated; titles and historical graph labels
+are not a substitute for checking its group selection. Set `sampler_command` in
+`replacements` for a standalone template or `child_replacements` for a campaign.
+The supplied relative executable paths depend on a particular installation.
+
+Some current cards explicitly select `torch_compile`, even where an old comment
+says eager is the default. To choose eager execution, set the whole replacement
+to `execution = { kind = "eager" }`. Similarly, `scheduler = false` disables it.
+GammaBoard expands a whole `$(name:default)` placeholder as a typed value.
+
+Use `gb run validate` / `gb run create`, with the explicit definition base shown
+in [resource setup](../../examples/README.md#validate-and-submit). Those operations
+run on the service; validation does not create a run. For an offline check on the
+sampler/evaluator host, `gb local run validate FILE` uses that host's instance;
+`--probe` additionally constructs configured task runtimes. Native GammaLoop
+preflight uses saved metadata, while external-provider discovery can start a process.
+Neither mode proves that all remote compute-node paths are accessible.
+
+Task definitions can be appended with `gb run task append RUN FILE`; task names
+must be unique in that run. PDF diagnostics must match the selected domain,
+discrete coordinates and source task name (the baseline names inference `sample`).
+See GammaBoard's [CLI reference](../../../gammaboard/docs/local-cli.md).
+
+## Training, checkpoints and inference
+
+The baseline's `train` task uses `publish_result=false` and a vector accumulator,
+so training does not publish inference estimates or request observable output.
+Its `sample` task uses `sampler = { from_name = "train" }` and starts a fresh
+observable accumulator. The restored sampler is in inference once its training
+horizon has completed. Keep `train_samples >= train_steps * train_batch_size`;
+equality makes the displayed training progress match the requested windows.
+
+Draws report `training_remaining`. Full outstanding windows report `WAITING`;
+feedback advances the optimizer, and completed training stops requesting feedback.
+Feedback values are raw evaluator values with GammaBoard's stratum mask. The
+sampler applies its mapping corrections; do not apply proposal weights again.
+
+Configure `save_path` before using GammaBoard: this sampler requires it for
+`snapshot()`, including inference snapshots. GammaBoard's periodic checkpointing,
+completion and shutdown can request snapshots. The sampler prepares its file and
+publishes it on `checkpoint_committed`; retain that binary alongside the database.
+Exact recovery (`from_snapshot`) and a fresh stage (`from_stage`) have different
+reset/override rules. Follow [checkpoints and stages](../implementation/checkpoints-and-stages.md),
+including a separate destination for a new stage that must preserve its source.
 
 ## GammaLoop inputs
 
-A mapping can obtain graph properties from GammaLoop evaluator metadata with
-`kind="gammaloop"`, `state_folder`, `process_id`, and `integrand_name`. State parsing
-requires the optional companion and symbolic dependencies. Explicit
-`graph_properties` avoid state parsing. Configure coordinate mappings explicitly;
-evaluator metadata alone does not enable a mapping.
-Saved states must match the GammaLoop version used by GammaBoard. A state-format
-mismatch requires regenerating that state with the matching GammaLoop build.
-
-Supply the license to the environment launching physics operations:
-
-```bash
-export SYMBOLICA_LICENSE='your-license-key'
-```
-
-See [mapping configuration](../configuration/mappings.md) and
-[optional-backend development](../development.md#optional-backend-checks).
-
-## Run and task cards
-
-The [cards](../../examples/templates/) are adapted from the sibling
-`gammaboard_os_ct/resources/templates` installation and use its current
-`task_queue.sampler.config` / `accumulator={config=...}` definitions:
-
-- [GammaLoop baseline](../../examples/templates/runs/gammaloop_train_sample.toml):
-  training and inference for the MSbar ttH NLO GL30 group, selected as graph group
-  8 in `NLO_MSbar`. It exposes training/device/precision settings, losses,
-  schedulers, continuous/discrete networks, splines, execution policy, and queue
-  sizes. Adjust state paths and graph selections for your generated state.
-- [OS GL02](../../examples/templates/runs/madnis_NLO_GL02_OS.toml) and
-  [sign-stratified OS GL02](../../examples/templates/runs/madnis_NLO_GL02_OS_sgn_stratified.toml):
-  graph group 10 in `NLO_OS`, retaining the supplied real target and Voronoi
-  partition. Stratification belongs to GammaBoard's process-sampler configuration.
-- [NLO campaign](../../examples/templates/runs/epem_a_ttxh_NLO_campaign.toml):
-  eleven graph groups with the supplied MSbar targets. Children use the expanded
-  baseline, and graph group is included in run/checkpoint names.
-
-Every process command assumes the installation is named `glnis_gammaboard_api`,
-as a sibling of GammaBoard. State paths are interpreted by GammaBoard relative
-to its resource root; sampler checkpoint paths are relative to process `cwd`.
-Training excludes its estimates from published results. Inference restores the
-completed training sampler with `from_name` and starts a fresh accumulator.
-Keep `train_samples = train_steps * train_batch_size` when editing replacements.
-
-GammaBoard expands an entire `$(name:default)` placeholder as a typed value.
-The baseline's `loss`, `scheduler`, and `execution` replacements are complete
-configuration values, so `scheduler=false` and `execution={kind="eager"}` work
-without leaving incompatible suboptions behind. The commented compiled execution
-table exposes both methods' graph, shape, and mode options. Optional mapping
-configuration is shown separately; a hypercube evaluator needs no extra mapping.
-
-Validate a card with `gammaboard run validate CARD`, then submit it with
-`gammaboard run create CARD`. Validation reads the referenced GammaLoop state;
-`--probe` additionally starts runtimes and requires the configured worker command
-to exist. It is not necessary to create database records to validate a card.
-
-The [task cards](../../examples/templates/tasks/) come from the same installation:
-scalar Monte Carlo, native Havana four-phase training/inference, and two PDF
-diagnostics. Append with `gammaboard run task append RUN CARD`. The PDF examples
-target a two-dimensional domain and a source task named `inference`; adjust their
-geometry/discrete coordinates and source name for another run (the flow baseline
-names its inference task `sample`). Task names must be unique in the destination
-queue. The Havana append card intentionally uses GammaBoard's native sampler.
+Generate evaluator states using GammaBoard's pinned preparation helper, following
+[resource setup](../../examples/README.md#generate-a-state). A saved-state format
+mismatch requires regeneration with the matching build/runtime. The ordinary
+core process sampler can be used with GammaBoard's native GammaLoop evaluator.
+Optional coordinate mappings are described separately in
+[mapping configuration](../configuration/mappings.md).
 
 ## Compilation and the process deadline
 
-The referenced GammaBoard installation hardcodes **300 seconds per process
-request**, including initialization, generation, feedback, and checkpoint queries.
-It has no run-card timeout setting. `shutdown_grace_seconds` controls shutdown
-and does not extend this deadline. The GammaBoard checkout is unchanged here.
+GammaBoard currently allows **300 seconds per process request**, including
+initialization, generation, feedback and snapshots. There is no run-card override.
+`shutdown_grace_seconds` controls process shutdown, not that request deadline.
 
-The sampler creates compiled callables during initialization but compiles lazily
-on first generation/probability use. A new shape or the transition to inference
-can trigger more work. The baseline defaults to eager execution; enable its
-compiled table when these requests fit within the deadline. Reusing a persistent
-`TORCHINDUCTOR_CACHE_DIR` in the worker-launch environment reduces recompilation
-cost, but does not remove first-use startup. Warm the cache with the actual
-model, device, precision and batch shapes. If cold compilation exceeds five
-minutes, use eager execution or change GammaBoard's request-timeout implementation
-before enabling compilation for that workload. A 1,800-second configurable
-request window would need an upstream change; it cannot be enabled in these cards.
-See the [native measurements](../implementation/compilation-native-6d.md) for
-startup, shape changes, and recovery costs.
+Compilation is lazy. First use, new batch shapes and the transition to inference
+can trigger compilation inside a timed request. Start with eager execution when
+checking a deployment. For compiled workloads, use a persistent writable
+`TORCHINDUCTOR_CACHE_DIR`/Triton cache and the actual model, device, precision and
+batch shapes. A populated cache reduces repeated compilation; it does not extend
+the timeout. See [GPU/cache bindings](../../ops/ubelix/README.md#data-and-compiler-cache-bindings)
+and the [recorded compilation measurements](../implementation/compilation-native-6d.md).

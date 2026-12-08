@@ -1,31 +1,50 @@
-# GammaBoard resources
+# GammaBoard example resources
 
-Instructions for agents installing these examples into a GammaBoard checkout.
-Use its configured resource root (`resources/` by default), preserving the directory
-hierarchy and any existing local edits:
+Instructions for users and agents installing these examples. Work on copies and
+preserve local edits; do not change the source cards just to accommodate a deployment.
+Use the instance's configured template directory and resource roots (`resources/`
+below is the standard layout). The sampler checkout name is not significant.
+For a running instance, inspect `gb --instance INSTANCE --json status` and use
+`configuration.paths.template_dir` and `configuration.paths.resource_roots`;
+do not infer them from the checkout name or port.
 
-| Source in this directory | Destination in GammaBoard |
+## Install the resource tree
+
+| Source here | Default destination in GammaBoard |
 | --- | --- |
 | `templates/runs/` | `resources/templates/runs/` |
-| `templates/tasks/`, if present | `resources/templates/tasks/` |
-| `states/` | `resources/states/` |
+| `templates/tasks/`, if populated | `resources/templates/tasks/` |
+| `states/` and supporting inputs | `resources/states/` |
 
-Copy the contents into those directories; do not flatten the `gammaboard_nis/`
-subfolders. Copy state resources together with their supporting files. External
+Copy directory **contents**, keeping the nested `gammaboard_nis/` hierarchy. Review
+collisions before replacing existing files; do not use a destructive sync/delete.
+If replacement is explicitly requested, replace the installed NIS template subtree
+from the source examples, then reapply the deployment settings below. This avoids
+silently retaining older task definitions alongside new ones.
+Keep referenced model/graph/configuration files with the card tree. External
 symlinks outside the template root are excluded from dashboard template discovery.
+Copied source cards are not generated states: create native outputs in their target
+runtime instead of assuming compiled libraries from another installation will load.
 
-- Set `sampler_command` (or a sampler's literal `command`) to the installed
-  `glnis-gammaboard-sampler` executable, preferably using an absolute path.
-  Existing relative paths are installation-specific.
-- Match each evaluator's `state_folder` to the generated state, relative to the
-  resource root. Sampler `save_path` is relative to its process `cwd` instead;
-  use distinct checkpoint paths for independent training runs.
-- Use literal paths for `child_run.file` and child `run.file`: GammaBoard resolves
-  these before replacement expansion. Relative child paths use the submitted
-  definition's base directory; loading a card directly from disk uses its parent.
+Before submission, adjust the deployed copies:
 
-Generate a state from the **GammaBoard checkout**, replacing `PATH/TO/card.toml`
-with the copied card's path:
+- `sampler_command` (or literal `command`): use an absolute executable/provider
+  command visible on the sampler host. Set campaign-wide values in
+  `child_replacements`. Relative sibling-checkout commands are installation-specific.
+- `state_folder`: match the generated output, relative to the evaluator's resource
+  root. Check the parent's `replacements.state_folder` too: a child placeholder's
+  fallback is ignored when that replacement already supplies a value. Use the
+  matching process/integrand/group selection and targets.
+- `save_path`: a writable path seen by the sampler process, relative to its actual
+  cwd if not absolute. Use distinct destinations for independent training runs.
+- Device, execution mode, training/sample budgets and worker placement: choose
+  these explicitly. An example may enable compilation or GPUs.
+
+## Generate a state
+
+**On the intended native preparation host, from the GammaBoard checkout:** replace
+`PATH/TO/card.toml` with the copied card. This workflow assumes its command is
+`run generate`.
 
 ```bash
 nix develop .#gammaloop --command just prepare-gammaloop \
@@ -34,8 +53,50 @@ nix develop .#gammaloop --command just prepare-gammaloop \
   --command "run generate"
 ```
 
-This uses GammaBoard's pinned GammaLoop. The card and its relative paths resolve
-from `resources/`. The output is the card's `[cli_settings.state].folder`, also
-relative to `resources/`; `--output states/...` overrides it. The output directory
-must not already exist. Keep the run template's `state_folder` consistent with
-that output. The helper saves the final configured state on normal completion.
+The `just` recipe uses Cargo's default build profile. For a release helper, replace
+`just prepare-gammaloop` with `cargo run --release --locked --example prepare_gammaloop --`
+and pass the same arguments. An already-built `target/release/examples/prepare_gammaloop`
+can be invoked directly inside the same Nix environment.
+
+The card and its relative paths resolve from `resources/`. Output defaults to the
+card's `[cli_settings.state].folder`, also relative to that cwd;
+`--output states/...` overrides it. The output must not already exist. `--check`
+checks syntax/resolved paths without generating a state or verifying imported
+physics files. Normal completion saves the final configured state.
+To regenerate an existing output, stop work using it and remove that generated
+directory only after replacement is authorized; keep its source card and inputs.
+Then generate directly at its final path. Do not generate elsewhere and move the
+compiled state afterward.
+
+For Slurm, use GammaBoard's [state preparation job](../../gammaboard/ops/slurm/README.md#prepare-native-gammaloop-states)
+on a compute node. Hybrid evaluators use `GB_RESOURCE_MOUNT=/gb-resources` during
+preparation. Keep that container path at evaluation time: native libraries can
+embed it. Local and cluster runtimes may need separately prepared state copies.
+See the [hybrid path table](../../gammaboard/ops/hybrid/README.md#hosts-versions-and-paths).
+
+## Validate and submit
+
+Use literal paths in `child_run.file` and `children.run.file`; these are loaded
+before replacement expansion. The campaign examples refer to children as
+`gammaboard_nis/...`, relative to **templates/runs**, not the campaign's own folder.
+The dashboard uses that configured run-template root. When using the management
+CLI, set `--base-dir` explicitly to the same absolute directory **on the service**:
+
+```bash
+# From the GammaBoard checkout, for a local service with the default layout:
+export INSTANCE=/absolute/board/instance.toml
+RUN_TEMPLATES=$(realpath resources/templates/runs)
+CARD="$RUN_TEMPLATES/gammaboard_nis/PATH/TO/campaign.toml"
+./gb --instance "$INSTANCE" run validate "$CARD" --base-dir "$RUN_TEMPLATES"
+./gb --instance "$INSTANCE" run create "$CARD" --base-dir "$RUN_TEMPLATES"
+```
+
+`CARD` is read on the client; `--base-dir` and referenced child files belong to
+the service filesystem. For a remote service, these may be different absolute
+paths. Validation creates no run; creation above leaves it unstarted for review.
+Use the dashboard or `gb run start RUN` after compatible workers are available.
+Offline `gb local run validate FILE` uses the file's directory for child references;
+it is not interchangeable with the root-based campaign invocation above.
+
+See [sampler usage](../docs/usage/gammaboard.md) for process arguments, checkpoint
+paths and the distinction between training, inference and fresh stages.

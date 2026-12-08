@@ -101,8 +101,11 @@ Report optional skips and the device/precision actually exercised; a CPU run
 is not CUDA validation.
 
 GammaBoard run/task-card syntax, replacement expansion, campaign wiring, and
-task schemas belong to GammaBoard's validator. Use `gammaboard run validate CARD`
-in that installation; `--probe` additionally launches the configured runtimes.
+task schemas belong to GammaBoard's validator. Use `gb run validate CARD --base-dir
+/absolute/service/templates/runs` for service-side checks of the supplied campaigns.
+For local checks use `gb local run validate CARD`; its `--probe` option additionally
+constructs the configured runtimes. The [resource setup guide](../examples/README.md#validate-and-submit)
+explains the different path bases. Validation alone does not create a run.
 This suite does not reproduce that parser or require particular example paths,
 GPU choices, campaign sizes, or sample budgets. Sampler configuration tables and
 their routing into the public adapter are covered directly by
