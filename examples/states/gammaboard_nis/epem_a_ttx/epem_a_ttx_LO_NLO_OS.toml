@@ -4,22 +4,21 @@
 # On-shell top mass; MS-bar fields/coupling; no running.
 # NNLO includes D.1--D.15 only, NOT the light/heavy-fermion bubble sectors.
 # LO/NLO/NNLO are perturbative increments, not cumulative results.
-# Three order-specific process definitions preserve their generation specifications;
-# the intended output contains integrands LO, NLO and NNLO in one saved state.
+# Order-specific process definitions preserve their generation specifications;
+# this card generates integrands LO and NLO in one saved state. Its NNLO
+# commands are commented out: see epem_a_ttx_LO_NLO_NNLO_OS.toml.
 #
-# CURRENT LIMITATION (hepkit-observables at 2dcdaab67): diagram selection is
-# verified at 1/2/15 groups, and LO/NLO generation plus all 17 observables works.
-# Full "run generate" fails during NNLO generation at GL03 (D.9), cut 2:
-# OS component Ha40 and MUV component GUvw have an unsupported nested scheme
-# policy. No complete NNLO state has been validated on this revision.
+# NNLO LIMITATION (hepkit-observables at 2dcdaab67): full NNLO generation
+# fails at GL03 (D.9), cut 2: OS component Ha40 and MUV component GUvw have an
+# unsupported nested scheme policy.
 # See docs/architecture/uv-renormalization.typ, "Current Boundaries", and
 # docs/architecture/on-shell-counterterms.typ, "Production forest target and
 # the four-dimensional boundary". Changing to projected 4D does not remove
 # the mixed-scheme guard. Do not drop the graph, disable UV subtraction, or
 # relabel counterterms merely to bypass it: that would not validate this benchmark.
 #
-# From the repository root:
-# ./gammaloop examples/cli/epem_a_ttx/epem_a_ttx_LO_NLO_NNLO_OS.toml run generate
+# From GammaBoard's resources directory after installing this card:
+# gammaloop states/gammaboard_nis/epem_a_ttx/epem_a_ttx_LO_NLO_OS.toml run generate
 # Override the state directory with -s PATH. Use a dedicated state: generate
 # replaces the active processes. For diagram selection only: run generate_diagrams.
 #

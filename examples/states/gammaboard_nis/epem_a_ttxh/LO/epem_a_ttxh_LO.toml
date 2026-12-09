@@ -6,8 +6,8 @@ folder = "./states/gammaboard_nis/epem_a_ttxh/LO/state"
 # Mapping of the 2 LO diagrams w.r.t our notation in https://arxiv.org/pdf/2203.11038
 # Targets from the real part of the cross-section in the OS+MSbar scheme
 # (table 7 of https://arxiv.org/pdf/2203.11038 and model parameters defined therein)
-# GL0 -> E.2 ->  +9.4622e-04
-# GL1 -> E.1 ->  +6.17234e-04
+# GL0 -> E.2 ->  +9.4622e-04 (integrand LO_GL0)
+# GL2 -> E.1 ->  +6.17234e-04 (integrand LO_GL1; current generation names this master graph GL2)
 # total -> MG5aMC -> +1.56331e-03
 name = "generate_diagrams"
 commands = [
@@ -23,7 +23,7 @@ commands = [
       --with-graph-names GL0""",
   """select -p epem_a_ttxh -i LO
       --output_process epem_a_ttxh --output_integrand LO_GL1
-      --with-graph-names GL1""",
+      --with-graph-names GL2""",
   "remove processes -p epem_a_ttxh -i LO",
   "save dot",
 ]

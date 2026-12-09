@@ -1,7 +1,6 @@
 # GL638 lmb sampling production card.
 # Phase-normalized DOT inputs use num = "1"; regenerate any pre-existing state after this change.
 #
-# Integration trains the real part while --show-phase both and per-iteration JSON retain real and imaginary observables.
 # The process specification on the graph import selects the tth@NNLO process
 # cuts, while the DOT supplies the explicit threshold-counterterm metadata.
 
@@ -9,34 +8,24 @@
 # Exact coincident radial roots remain an evaluation limitation. Focused channels
 # improve selected corners but do not establish global finite variance; see
 # docs/products/gammaloop/content/sampling.typ and threshold-subtraction.typ.
-# From the repository root: gammaloop THIS_CARD run all
-# Selected orientation: gammaloop -s NEW_STATE THIS_CARD run generate_o0
-# Steering: run pilot -D mapping=power -D radial_power=2 -D workspace=NEW_WORKSPACE
-# Generation defaults to ALL orientations and clears any earlier restriction.
-# The explicit full sum avoids repeated per-orientation evaluator calls.
-# Use -D explicit_sum=false to retain individual-orientation diagnostics;
-# generate_o0..o3 set this automatically. A custom orientation_pattern needs it too.
-# Keep separate states for all/o0/o1/o2/o3. Compilation or sum changes need regeneration.
-# Integration presets default to 50 cores with 81920-point iterations; use
-# -D integration_cores=50 for longer runs and -D training_phase=imag to train Im.
-# Tune the radial scale with -D radial_scale=0.3 and compare independent pilot runs.
-# Set -D n_max=POINTS explicitly for the intended run budget.
-# Symmetric local-CT localization: -D ct_gaussian_width=0.1 or
-# -D ct_sliver_width=0.1. Widths multiply Q, or r-star with ct_dynamic_width=true.
-# Add -D ct_smooth_sliver=true for a smooth compact boundary. A narrow hard
-# sliver can spoil soft cancellation across cuts near its boundary.
-# These controls leave the integrated-CT normalization unchanged.
-# h_sigma and h_power below steer the LU rescaling profile, independently of
-# the local threshold-CT Gaussian and sliver settings.
-# Use -D stability_check_on_norm=false to check Re and Im separately; norm
-# agreement alone need not resolve a small component beside a much larger one.
-# Physical stability follows training_phase: with real (the production default),
-# only Re and |Re| drive precision rescue; reference observables still check both.
-# Generic Euler probes avoid exact coordinate permutations that can preserve
-# cancellation errors. Steer their angles with stability_alpha/beta/gamma.
-# Existing workspaces resume. Explicit reset: -D restart=--restart.
-# The dashboard's `a` key shows absolute Re/Im integrals; per-iteration JSON
-# retains these estimates, precision statistics and replayable maximum points.
+# From GammaBoard's resources directory after installing this card:
+# gammaloop states/gammaboard_nis/epem_a_ttxh/NNLO/GL638/epem_a_ttxh_NNLO_GL638_lmb.toml run generate
+# Override the state directory with -s PATH and keep one state per card.
+# Generation uses the explicit full orientation sum (explicit_orientation_sum_only);
+# compilation or orientation-sum changes need regeneration.
+# This card only generates the state and configures observables; GammaBoard
+# drives integration. The runtime defaults below remain the integrand settings.
+# Symmetric local-CT localization uses uv_localisation gaussian_width/sliver_width;
+# widths multiply Q, or r-star with dynamic_width = true. smooth_sliver = true gives
+# a smooth compact boundary; a narrow hard sliver can spoil soft cancellation
+# across cuts near its boundary. These controls leave the integrated-CT
+# normalization unchanged. h_function sigma/power steer the LU rescaling profile
+# independently of the local threshold-CT Gaussian and sliver settings.
+# check_on_norm = false checks Re and Im separately; norm agreement alone need
+# not resolve a small component beside a much larger one.
+# Generic Euler-angle stability probes avoid exact coordinate permutations that
+# can preserve cancellation errors.
+# jet_count_hist covers 0..2 jets: double-real cuts contain two gluons.
 
 [cli_settings.state]
 folder = "./states/gammaboard_nis/epem_a_ttxh/NNLO/GL638/state_lmb"
@@ -116,18 +105,6 @@ function = "poly_exponential"
 sigma = 1.0
 power = 3
 
-[default_runtime_settings.integrator]
-integrated_phase = "real"
-n_start = 81920
-n_increase = 0
-n_max = 10000000000
-seed = 62001
-n_bins = 128
-min_samples_for_update = 64
-continuous_dim_learning_rate = 0.25
-discrete_dim_learning_rate = 0.25
-train_on_avg = false
-
 [default_runtime_settings.stability]
 min_abs_wgt_for_escalation = 1e-12
 integrated_energy_dimension = -2
@@ -137,6 +114,13 @@ levels = [
   { precision = "Double", required_precision_for_re = 1e-6, required_precision_for_im = 1e-6, escalate_for_large_weight_threshold = 0.9 },
   { precision = "Quad", required_precision_for_re = 1e-10, required_precision_for_im = 1e-10, escalate_for_large_weight_threshold = -1.0 },
   { precision = "Arb", ecm_relative_tolerance_for_re = 1e-100, ecm_relative_tolerance_for_im = 0.0, required_precision_for_re = 1e-12, required_precision_for_im = 1e-12, escalate_for_large_weight_threshold = -1.0 },
+]
+
+[[command_blocks]]
+name = "generate"
+commands = [
+    '''run generate_diagrams generate_integrands configure_observables''',
+    '''save state -o''',
 ]
 
 [[command_blocks]]
@@ -158,59 +142,14 @@ name = "generate_integrands"
 commands = [
   "generate existing -p epem_a_tth -i NNLO",
   "save state -o",
-  "display integrand -p epem_a_tth -i NNLO --show-threshold-functions",
 ]
 
 [[command_blocks]]
-name = "generate"
+name = "configure_observables"
 commands = [
-    '''run generate_diagrams generate_integrands configure_observables''',
-    '''save state -o''',
+'''run set_differential_quantities''',
+'''run set_differential_observables''',
 ]
-
-[[command_blocks]]
-name = "generate_o0"
-commands = ["run generate -D explicit_sum=false -D 'orientation_pattern=(+,+,+,+,-,-,-,+,-,0,+,0,+,-,+)'"]
-
-[[command_blocks]]
-name = "generate_o1"
-commands = ["run generate -D explicit_sum=false -D 'orientation_pattern=(+,+,+,-,-,-,-,+,-,0,+,0,+,-,-)'"]
-
-[[command_blocks]]
-name = "generate_o2"
-commands = ["run generate -D explicit_sum=false -D 'orientation_pattern=(+,+,+,-,-,-,-,+,-,0,+,0,+,+,+)'"]
-
-[[command_blocks]]
-name = "generate_o3"
-commands = ["run generate -D explicit_sum=false -D 'orientation_pattern=(+,+,+,-,-,-,-,+,-,0,+,0,+,+,-)'"]
-
-[[command_blocks]]
-name = "integrate_common"
-commands = [
-  "run set_model_parameters",
-  "set process -p epem_a_tth -i NNLO defaults",
-  """integrate -p epem_a_tth -i NNLO --n-cores $(integration_cores:30)
-    --renderer $(renderer:ratatui) --show-phase both
-    --write-results-for-each-iteration --batch-timing 2
-    --restart
-  """,
-]
-
-[[command_blocks]]
-name = "pilot"
-commands = ["run integrate_common -D n_start=$(n_start:81920) -D n_max=$(n_max:81920)"]
-
-[[command_blocks]]
-name = "integrate"
-commands = ["run integrate_common -D n_start=$(n_start:81920) -D n_max=$(n_max:10000000000)"]
-
-[[command_blocks]]
-name = "check_settings"
-commands = ["display settings global", "display settings default-runtime"]
-
-[[command_blocks]]
-name = "all"
-commands = ["run generate integrate"]
 
 [[command_blocks]]
 name = "set_differential_quantities"
@@ -359,7 +298,7 @@ quantity = "jet_count"
 entry_selection = "all"
 phase = "real"
 kind = "discrete"
-domain = { type = "explicit_range", min = 0, max = 1 }
+domain = { type = "explicit_range", min = 0, max = 2 }
 
 # Higgs observables
 
@@ -535,11 +474,4 @@ x_min = -6.0
 x_max =  6.0
 n_bins = 60
 '''',
-]
-
-[[command_blocks]]
-name = "configure_observables"
-commands = [
-'''run set_differential_quantities''',
-'''run set_differential_observables''',
 ]

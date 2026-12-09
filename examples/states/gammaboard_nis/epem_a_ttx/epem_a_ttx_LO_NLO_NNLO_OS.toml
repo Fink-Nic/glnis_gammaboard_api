@@ -18,8 +18,8 @@
 # the mixed-scheme guard. Do not drop the graph, disable UV subtraction, or
 # relabel counterterms merely to bypass it: that would not validate this benchmark.
 #
-# From the repository root:
-# ./gammaloop examples/cli/epem_a_ttx/epem_a_ttx_LO_NLO_NNLO_OS.toml run generate
+# From GammaBoard's resources directory after installing this card:
+# gammaloop states/gammaboard_nis/epem_a_ttx/epem_a_ttx_LO_NLO_NNLO_OS.toml run generate
 # Override the state directory with -s PATH. Use a dedicated state: generate
 # replaces the active processes. For diagram selection only: run generate_diagrams.
 #
@@ -62,7 +62,7 @@
 # adjacent self-energy; GL63/65/67: crossed/nested/successive self-energy chords.
 #
 # v1 caveats, intentionally not silently repaired:
-# - Figure 13/Table 4 label two successive graphs D.7 and D.7 bar.Here D.8 means the
+# - Figure 13/Table 4 label two successive graphs D.7 and D.7 bar. Here D.8 means the
 #   second occurrence. GL55/56 are assigned to that photon-exchange-related
 #   pair by convention, not by numerically distinguishing the two targets.
 #   NNLO left/right symmetrization is disabled to retain both separate groups.
