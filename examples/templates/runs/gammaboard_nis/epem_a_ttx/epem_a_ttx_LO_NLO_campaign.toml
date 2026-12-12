@@ -1,6 +1,6 @@
 # Diagram-decomposed tt~@LO+NLO integration campaign. GammaLoop's generated 
-# state contains 2 Integrands LO, NLO with 3 graph groups with a shared observable
-# definition. Each child samples one group with its own mixed flow; the parent
+# states contains 3 Integrands with a shared observable definition.
+# Each child samples one group with its own mixed flow; the parent
 # continuously adds their complex estimates and every compatible histogram bin.
 # Targets taken from the raised propagator paper 2203.11038.
 
@@ -9,16 +9,12 @@ name = "epem-a-ttxh-LO-NLO-OS-campaign"
 target = { kind = "vector", components = { real = 0.7002073 } }
 target_error = { real = 4.7e-05 }
 
-# LO + NLO + NNLO paper reference once the last NNLO graph (GL03 aka D.9) generation is fixed:
-# target = { kind = "vector", components = { real = 0.7402938 } }
-# target_error = { real = 4.8e-05 }
-
 [replacements]
 state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
 
 [child_replacements]
 sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
-state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttx/state_LO_NLO_OS)"
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttx/NLO/state_NLO_OS)"
 train_samples = 10_000_000
 train_steps = 2_000
 train_batch_size = 5_000
@@ -37,59 +33,13 @@ max_active_runs = 2
 # LO
 [[children]]
 name = "A.1"
-replacements = { integrand_name = "LO", graph_group = 0, target = {real=5.3374348056e-01}, target_error = {real=5.87118e-06}, seed = 16 }
+replacements = { integrand_name = "LO_A-1", target = {real=5.3374348056e-01}, target_error = {real=5.87118e-06}, seed = 11 }
+override_replacements = { state_folder = "states/gammaboard_nis/epem_a_ttx/LO/state_LO" }
 
 # NLO
 [[children]]
 name = "B.1"
-replacements = { integrand_name = "NLO", graph_group = 0, target = {real=9.7204530929e-02}, target_error = {real=3.30495e-05}, seed = 17 }
+replacements = { integrand_name = "NLO_B-1", target = {real=9.7204530929e-02}, target_error = {real=3.30495e-05}, seed = 21 }
 [[children]]
 name = "B.2"
-replacements = { integrand_name = "NLO", graph_group = 1, target = {real=6.9257338770e-02}, target_error = {real=3.39361e-05}, seed = 18 }
-
-# NNLO paper children once the last NNLO graph (GL03 aka D.9) generation is fixed:
-# [[children]]
-# name = "D.13"
-# replacements = { integrand_name = "NNLO", graph_group = 0, target = {real=3.1626428179e-04}, target_error = {real=6.00902e-07}, seed = 30 }
-# [[children]]
-# name = "D.9"
-# replacements = { integrand_name = "NNLO", graph_group = 1, target = {real=8.9859521855e-04}, target_error = {real=1.07831e-06}, seed = 31 }
-# [[children]]
-# name = "D.4"
-# replacements = { integrand_name = "NNLO", graph_group = 2, target = {real=3.3912439644e-03}, target_error = {real=2.64517e-06}, seed = 32 }
-# [[children]]
-# name = "D.1"
-# replacements = { integrand_name = "NNLO", graph_group = 3, target = {real=1.4957738825e-02}, target_error = {real=4.63690e-06}, seed = 33 }
-# [[children]]
-# name = "D.3"
-# replacements = { integrand_name = "NNLO", graph_group = 4, target = {real=6.7728330597e-03}, target_error = {real=3.72506e-06}, seed = 34 }
-# [[children]]
-# name = "D.2"
-# replacements = { integrand_name = "NNLO", graph_group = 5, target = {real=2.1675758384e-03}, target_error = {real=3.03461e-06}, seed = 35 }
-# [[children]]
-# name = "D.15"
-# replacements = { integrand_name = "NNLO", graph_group = 6, target = {real=-2.7856797966e-04}, target_error = {real=3.89995e-07}, seed = 36 }
-# [[children]]
-# name = "D.5"
-# replacements = { integrand_name = "NNLO", graph_group = 7, target = {real=3.5388365270e-04}, target_error = {real=2.79568e-06}, seed = 37 }
-# [[children]]
-# name = "D.14"
-# replacements = { integrand_name = "NNLO", graph_group = 8, target = {real=6.7728330597e-03}, target_error = {real=3.72506e-06}, seed = 38 }
-# [[children]]
-# name = "D.12"
-# replacements = { integrand_name = "NNLO", graph_group = 9, target = {real=1.3506815849e-03}, target_error = {real=1.62082e-06}, seed = 39 }
-# [[children]]
-# name = "D.7"
-# replacements = { integrand_name = "NNLO", graph_group = 10, target = {real=2.5881204009e-03}, target_error = {real=2.58812e-06}, seed = 40 }
-# [[children]]
-# name = "D.8"
-# replacements = { integrand_name = "NNLO", graph_group = 11, target = {real=2.5887358507e-03}, target_error = {real=2.58874e-06}, seed = 41 }
-# [[children]]
-# name = "D.11"
-# replacements = { integrand_name = "NNLO", graph_group = 12, target = {real=8.0181573266e-04}, target_error = {real=6.65507e-07}, seed = 42 }
-# [[children]]
-# name = "D.6"
-# replacements = { integrand_name = "NNLO", graph_group = 13, target = {real=1.9639773412e-03}, target_error = {real=2.94597e-06}, seed = 43 }
-# [[children]]
-# name = "D.10"
-# replacements = { integrand_name = "NNLO", graph_group = 14, target = {real=1.4393063605e-03}, target_error = {real=2.01503e-06}, seed = 44 }
+replacements = { integrand_name = "NLO_B-2", target = {real=6.9257338770e-02}, target_error = {real=3.39361e-05}, seed = 22 }

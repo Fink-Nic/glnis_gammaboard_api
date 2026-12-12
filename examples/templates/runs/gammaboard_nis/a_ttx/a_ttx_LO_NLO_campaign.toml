@@ -1,0 +1,45 @@
+# Diagram-decomposed tt~@LO+NLO integration campaign. GammaLoop's generated 
+# states contains 3 Integrands with a shared observable definition.
+# Each child samples one group with its own mixed flow; the parent
+# continuously adds their complex estimates and every compatible histogram bin.
+# Targets taken from the raised propagator paper 2203.11038.
+
+kind = "integration_campaign"
+name = "a-ttxh-LO-NLO-OS-campaign"
+target = { kind = "vector", components = { real = 1.820346e+0 } }
+target_error = { real = 1.2134e-4 }
+
+[replacements]
+state_folder = "states/gammaboard_nis/a_ttxh/NLO/state_NLO_OS"
+
+[child_replacements]
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+state_folder = "$(state_folder:states/gammaboard_nis/a_ttx/NLO/state_NLO_OS)"
+train_samples = 10_000_000
+train_steps = 2_000
+train_batch_size = 5_000
+
+[child_run]
+file = "gammaboard_nis/gammaloop_train_sample.toml"
+
+[stop_condition]
+max_total_samples = 2_000_000_000
+
+[allocation]
+min_samples_per_child = 30_000_000
+allocation_window_samples = 10_000_000
+max_active_runs = 2
+
+# LO
+[[children]]
+name = "A.1"
+replacements = { integrand_name = "LO_A-1", target = {real=1.387586e+0}, target_error = {real=1.526}, seed = 11 }
+override_replacements = { state_folder = "states/gammaboard_nis/a_ttx/LO/state_LO" }
+
+# NLO
+[[children]]
+name = "B.1"
+replacements = { integrand_name = "NLO_B-1", target = {real=2.52705e-1}, target_error = {real=8.592e-05}, seed = 21 }
+[[children]]
+name = "B.2"
+replacements = { integrand_name = "NLO_B-2", target = {real=1.80050e-1}, target_error = {real=8.822e-05}, seed = 22 }

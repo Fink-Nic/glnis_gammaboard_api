@@ -10,7 +10,7 @@ target = { kind = "vector", components = { real = 1.56345e-03 } }
 target_error = { real = 1.007e-06 }
 
 [replacements]
-state_folder = "states/gammaboard_nis/epem_a_ttxh/LO/state"
+state_folder = "states/gammaboard_nis/epem_a_ttxh/LO/state_LO"
 child_run_file = "gammaboard_nis/gammaloop_train_sample.toml"
 
 [child_replacements]
@@ -33,9 +33,9 @@ allocation_window_samples = 10_000_000
 max_active_runs = 2
 
 [[children]]
-name = "E.2"
-replacements = { integrand_name = "LO_GL0", target = {real=9.4622e-04}, target_error = {real=4.1e-07}, seed = 67 }
+name = "E.1"
+replacements = { integrand_name = "LO_E-1", target = {real=6.17234e-04}, target_error = {real=5.98e-08} , seed = 21 }
 
 [[children]]
-name = "E.1"
-replacements = { integrand_name = "LO_GL1", target = {real=6.17234e-04}, target_error = {real=5.9e-08} , seed = 21 }
+name = "E.2"
+replacements = { integrand_name = "LO_E-2", target = {real=9.4622e-04}, target_error = {real=4.16e-07}, seed = 67 }

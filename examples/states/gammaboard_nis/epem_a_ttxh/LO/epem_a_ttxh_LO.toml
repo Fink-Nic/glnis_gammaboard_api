@@ -1,111 +1,31 @@
-[cli_settings]
+# Photon-only e+ e- -> a -> t t~ h at LO, sqrt(s) = 1000 GeV, mu_r = m_Z, one integrand per
+# paper diagram. Reference: arXiv:2203.11038v1, section 7.2, Figure 14 (E.1, E.2) and
+# Table 7 (inclusive column). https://arxiv.org/pdf/2203.11038v1
+# Table 7 is already the e+e- cross-section in pb (real part); no conversion is needed.
+#
+# integrand  paper  Xi  target [pb]   Delta[%]  target [pb] +/- error [pb]
+# LO_E-1     E.1    1   6.17234e-04   0.0097    +6.17234e-04 +/- 5.98717e-08
+# LO_E-2     E.2    2   9.4622e-04    0.044     +9.46220e-04 +/- 4.16337e-07
+# Printed LO total: 1.56345e-03 (0.027%); MG5aMC benchmark 1.56331e-03.
+#
+# From GammaBoard's resources directory after installing this card:
+#   gammaloop states/gammaboard_nis/epem_a_ttxh/LO/epem_a_ttxh_LO.toml run generate
+# Override the state directory with -s PATH; generate replaces the active processes.
+# Misbinning mitigation for every continuous histogram (default 0 = off):
+#   ... run generate -D max_normalized_distance=0.5
+# Re-apply the observables to one integrand of a generated state:
+#   ... run configure_observables -D process=epem_a_ttxh -D integrand=<integrand> \
+#       -D max_normalized_distance=0.5
+# followed by "save state -o".
+#
+# Each paper diagram is pinned as graphs/<graph>.dot, named after the paper
+# (X.n -> X-n.dot), and becomes its own integrand, so integrand names no longer
+# depend on GammaLoop's graph-group numbering. The DOT files were exported by
+# GammaLoop 323cf460c3; each holds one group master whose overall factor carries
+# its grouped partners (symmetry factor Xi below).
+
 [cli_settings.state]
-folder = "./states/gammaboard_nis/epem_a_ttxh/LO/state"
-
-[[command_blocks]]
-# Mapping of the 2 LO diagrams w.r.t our notation in https://arxiv.org/pdf/2203.11038
-# Targets from the real part of the cross-section in the OS+MSbar scheme
-# (table 7 of https://arxiv.org/pdf/2203.11038 and model parameters defined therein)
-# GL0 -> E.2 ->  +9.4622e-04 (integrand LO_GL0)
-# GL2 -> E.1 ->  +6.17234e-04 (integrand LO_GL1; current generation names this master graph GL2)
-# total -> MG5aMC -> +1.56331e-03
-name = "generate_diagrams"
-commands = [
-  "import model sm-default.json",
-  "remove processes",
-  """generate xs e+ e- > t t~ h | e+ e- g t t~ h ghG ghG~ a QCD^2==0 QED^2==6 [{{2}} QCD=0]
-      --numerator-grouping group_identical_graphs_up_to_scalar_rescaling
-      --symmetrize-left-right-states true
-      -p epem_a_ttxh -i LO
-      --only-diagrams""",
-  """select -p epem_a_ttxh -i LO
-      --output_process epem_a_ttxh --output_integrand LO_GL0
-      --with-graph-names GL0""",
-  """select -p epem_a_ttxh -i LO
-      --output_process epem_a_ttxh --output_integrand LO_GL1
-      --with-graph-names GL2""",
-  "remove processes -p epem_a_ttxh -i LO",
-  "save dot",
-]
-
-[[command_blocks]]
-name = "generate_integrands"
-commands = [
-  "generate existing",
-  "run set_model_parameters",
-  "run set_differential_quantities",
-  "run set_differential_observables",
-  "save state -o"
-]
-
-[[command_blocks]]
-name = "set_model_parameters"
-commands = [
-  "set model MT=173.0",
-  "set model WT=0.0",
-  "set model ymt=173.0",
-  "set model aS=0.118",
-  "set model aEWM1=132.507",
-  "set model Gf=1.166390e-05",
-  "set model MZ=91.188",
-]
-
-[[command_blocks]]
-name = "integrate"
-commands = [
-  "run set_model_parameters",
-  """
-  set process -p epem_a_ttxh -i "$(integrand_name:LO_GL0)" kv
-    integrator.n_increase=100000
-    integrator.n_start=100000
-    integrator.n_max=10000000000
-    integrator.seed=1337
-    integrator.integrated_phase="real"
-    integrator.continuous_dim_learning_rate=0.4
-  """,
-  """
-  integrate -p epem_a_ttxh -i "$(integrand_name:LO_GL0)" --n-cores 10
-         --target epem_a_ttxh@"$(integrand_name:LO_GL0)"="$(integration_target:+9.4622e-04)",0.0
-				 --renderer ratatui
-				 --batch-size 10000
-				 --show-phase both
-				 --show-max-weight-info
-				 --show-top-discrete-grid
-				 --show-discrete-contributions-sum
-				 --write-results-for-each-iteration
-         --restart
-  """
-]
-
-[[command_blocks]]
-name = "integrate_all"
-commands = [
-  "run set_model_parameters",
-  """
-  integrate
-         -p epem_a_ttxh -i LO_GL0
-         -p epem_a_ttxh -i LO_GL1
-         --target epem_a_ttxh@LO_GL0=+9.4622e-04,0.0
-         --target epem_a_ttxh@LO_GL1=+6.17234e-04,0.0
-         --n-cores 10
-				 --renderer ratatui
-				 --batch-size 10000
-				 --show-phase both
-				 --show-max-weight-info
-				 --show-top-discrete-grid
-				 --write-results-for-each-iteration
-                 --uncorrelated
-         --restart
-  """,
-]
-
-[[command_blocks]]
-name = "generate"
-commands = ["run generate_diagrams generate_integrands", "save state -o",]
-
-[[command_blocks]]
-name = "all"
-commands = ["run generate integrate_all"]
+folder = "./states/gammaboard_nis/epem_a_ttxh/LO/state_LO"
 
 [default_runtime_settings.kinematics]
 e_cm = 1000.0
@@ -114,24 +34,8 @@ e_cm = 1000.0
 type = "constant"
 
 [default_runtime_settings.kinematics.externals.data]
-momenta = [
-   	[
-    	 500.0,
-    	 0.0,
-    	 0.0,
-    	 500.0,
-	],
-   	[
-    	 500.0,
-    	 0.0,
-    	 0.0,
-    	-500.0,
-	],
-]
-helicities = [
-  "summed_averaged",
-	"summed_averaged",
-]
+momenta = [[500.0, 0.0, 0.0, 500.0], [500.0, 0.0, 0.0, -500.0]]
+helicities = ["summed_averaged", "summed_averaged"]
 
 [default_runtime_settings.general]
 evaluator_method = "SummedFunctionMap"
@@ -144,12 +48,12 @@ m_uv = 91.188
 mu_r = 91.188
 
 [default_runtime_settings.integrator]
-n_increase=100000
-n_start=100000
-n_max=10000000000
-seed=1337
-integrated_phase="real"
-continuous_dim_learning_rate=0.4
+n_increase = 100000
+n_start = 100000
+n_max = 10000000000
+seed = 1337
+integrated_phase = "real"
+continuous_dim_learning_rate = 0.4
 
 [cli_settings.global.generation.evaluator]
 do_algebra = false
@@ -191,13 +95,13 @@ mapping = "linear"
 b = 1.0
 
 [default_runtime_settings.integrator.observables_output]
-format = ["hwu","json"]
+format = ["hwu", "json"]
 
 [cli_settings.global.generation.uv]
-softct=false
-inner_products=true
-generate_integrated=true
-subtract_uv=true
+softct = false
+inner_products = true
+generate_integrated = true
+subtract_uv = true
 
 [cli_settings.global.n_cores]
 feyngen = 10
@@ -231,83 +135,80 @@ required_precision_for_im = 1e-5
 escalate_for_large_weight_threshold = -1.0
 
 [[command_blocks]]
-name = "set_differential_quantities"
+name = "set_model_parameters"
 commands = [
-  "run -D integrand_name=LO_GL0 set_differential_quantities_single",
-  "run -D integrand_name=LO_GL1 set_differential_quantities_single",
+    "set model MT=173.0 WT=0.0 ymt=173.0 aS=0.118 aEWM1=132.507 Gf=1.166390e-05 MZ=91.188 MH=125.0",
+]
+
+# ---------------------------------------------------------------------------
+# Command blocks. Each paper diagram becomes its own integrand LO_<graph>
+# in process epem_a_ttxh, imported from graphs/<graph>.dot.
+# ---------------------------------------------------------------------------
+
+[[command_blocks]]
+name = "generate"
+commands = [
+    "run setup",
+    "run diagrams -D max_normalized_distance=$(max_normalized_distance:0.0)",
+    "save state -o",
 ]
 
 [[command_blocks]]
-name = "set_differential_observables"
+name = "setup"
 commands = [
-  "run -D integrand_name=LO_GL0 set_differential_observables_single",
-  "run -D integrand_name=LO_GL1 set_differential_observables_single",
+    "import model sm-default.json",
+    "run set_model_parameters",
+    "remove processes",
 ]
 
 [[command_blocks]]
-name = "set_differential_quantities_single"
-commands = ["""set process -p epem_a_ttxh -i "$(integrand_name:LO_GL0)" string '
+name = "diagram"
+commands = [
+    "run import_graph generate_integrand configure_observables -D process=epem_a_ttxh -D integrand=LO_$(graph)",
+]
 
+[[command_blocks]]
+name = "import_graph"
+commands = [
+    '''import graphs $(graph_dir:./states/gammaboard_nis/epem_a_ttxh/LO/graphs)/$(graph).dot -p $(process) -i $(integrand)
+--process-spec 'e+ e- > t t~ h | e+ e- g t t~ h ghG ghG~ a QCD^2==0 QED^2==6 [{{2}} QCD=0]' ''',
+]
+
+[[command_blocks]]
+name = "generate_integrand"
+commands = ["generate existing -p $(process) -i $(integrand)"]
+
+[[command_blocks]]
+name = "diagrams"
+commands = [
+    "run diagram -D graph=E-1",
+    "run diagram -D graph=E-2",
+]
+
+# ---------------------------------------------------------------------------
+# Observables. Every integrand of the LO, NLO and NNLO cards gets this same
+# definition, so GammaBoard campaigns can combine diagrams and orders.
+# Top, Higgs and jet histograms are diagnostics, not event-selection cuts. Jets use
+# anti-kt R=0.4 and min_jpt=20 GeV; omitting clustered_pdgs clusters the massless
+# QCD species of the model. jet_count covers 0..2 jets (NNLO double-real cuts).
+# max_normalized_distance sets misbinning_max_normalized_distance on every
+# continuous histogram (in bin widths of that histogram; 0 = ordinary filling).
+# ---------------------------------------------------------------------------
+
+[[command_blocks]]
+name = "configure_observables"
+commands = [
+    '''set process -p $(process) -i $(integrand) string '
 [quantities.integral]
 type = "integral"
 
-[quantities.graph_id]
-type = "graph_id"
-
-[quantities.jet_pt]
-type = "jet"
-computation = "scalar"
-quantity = "PT"
-algorithm = "anti_kt"
-dR = 0.4
-min_jpt = 20.0
-clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
-ordering = "PT"
-order = "Descending"
-
-[quantities.jet_energy]
-type = "jet"
-computation = "scalar"
-quantity = "E"
-algorithm = "anti_kt"
-dR = 0.4
-min_jpt = 20.0
-clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
-ordering = "PT"
-order = "Descending"
-
-[quantities.jet_y]
-type = "jet"
-computation = "scalar"
-quantity = "y"
-algorithm = "anti_kt"
-dR = 0.4
-min_jpt = 20.0
-clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
-ordering = "PT"
-order = "Descending"
-
-[quantities.jet_eta]
-type = "jet"
-computation = "scalar"
-quantity = "eta"
-algorithm = "anti_kt"
-dR = 0.4
-min_jpt = 20.0
-clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
-ordering = "PT"
-order = "Descending"
-
-[quantities.jet_cos_theta]
-type = "jet"
-computation = "scalar"
-quantity = "CosTheta"
-algorithm = "anti_kt"
-dR = 0.4
-min_jpt = 20.0
-clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
-ordering = "PT"
-order = "Descending"
+[observables.integral]
+title = "inclusive cross section"
+quantity = "integral"
+phase = "real"
+kind = "discrete"
+domain = { type = "single_bin" }
+labels = { type = "custom", labels = ["total integral"] }
 
 [quantities.jet_count]
 type = "jet"
@@ -315,257 +216,114 @@ computation = "count"
 algorithm = "anti_kt"
 dR = 0.4
 min_jpt = 20.0
-clustered_pdgs = [-9000005, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 9000005]
 ordering = "PT"
 order = "Descending"
 
-[quantities.top_energy]
-type = "particle"
-computation = "scalar"
-pdgs = [-6,6]
-quantity = "E"
-ordering = "Quantity"
-order = "Descending"
-
-[quantities.higgs_energy]
-type = "particle"
-computation = "scalar"
-pdgs = [25,]
-quantity = "E"
-
-[quantities.top_pt]
-type = "particle"
-computation = "scalar"
-pdgs = [-6,6]
-quantity = "PT"
-
-[quantities.higgs_pt]
-type = "particle"
-computation = "scalar"
-pdgs = [25,]
-quantity = "PT"
-
-[quantities.top_y]
-type = "particle"
-computation = "scalar"
-pdgs = [-6,6]
-quantity = "y"
-
-[quantities.higgs_y]
-type = "particle"
-computation = "scalar"
-pdgs = [25,]
-quantity = "y"
-
-[quantities.top_eta]
-type = "particle"
-computation = "scalar"
-pdgs = [-6,6]
-quantity = "eta"
-
-[quantities.higgs_eta]
-type = "particle"
-computation = "scalar"
-pdgs = [25,]
-quantity = "eta"
-
-[quantities.top_cos_theta]
-type = "particle"
-computation = "scalar"
-pdgs = [-6,6]
-quantity = "CosTheta"
-
-[quantities.higgs_cos_theta]
-type = "particle"
-computation = "scalar"
-pdgs = [25,]
-quantity = "CosTheta"
-'""",
+[observables.jet_count]
+title = "jet multiplicity"
+quantity = "jet_count"
+phase = "real"
+kind = "discrete"
+domain = { type = "explicit_range", min = 0, max = 2 }
+' ''',
+    "run configure_spectrum -D name=energy -D quantity=E -D low=0.0 -D high=500.0 -D bins=100",
+    "run configure_spectrum -D name=pt -D quantity=PT -D low=0.0 -D high=500.0 -D bins=100",
+    "run configure_spectrum -D name=y -D quantity=y -D low=-6.0 -D high=6.0 -D bins=60",
+    "run configure_spectrum -D name=eta -D quantity=eta -D low=-6.0 -D high=6.0 -D bins=60",
+    "run configure_spectrum -D name=cos_theta -D quantity=CosTheta -D low=-1.0 -D high=1.0 -D bins=40",
+    "run configure_log_spectrum -D name=energy",
+    "run configure_log_spectrum -D name=pt",
 ]
 
 [[command_blocks]]
-name = "set_differential_observables_single"
-commands = ["""set process -p epem_a_ttxh -i "$(integrand_name:LO_GL0)" string '
+name = "configure_spectrum"
+commands = [
+    '''set process -p $(process) -i $(integrand) string '
+[quantities.top_$(name)]
+type = "particle"
+computation = "scalar"
+pdgs = [-6, 6]
+quantity = "$(quantity)"
+ordering = "Quantity"
+order = "Descending"
 
-# Higgs observables
+[quantities.higgs_$(name)]
+type = "particle"
+computation = "scalar"
+pdgs = [25]
+quantity = "$(quantity)"
 
-[observables.higgs_energy]
-title = "H E"
-type_description = "AL,LO"
-quantity = "higgs_energy"
+[quantities.jet_$(name)]
+type = "jet"
+computation = "scalar"
+quantity = "$(quantity)"
+algorithm = "anti_kt"
+dR = 0.4
+min_jpt = 20.0
+ordering = "PT"
+order = "Descending"
+
+[observables.top_$(name)]
+title = "top $(name)"
+quantity = "top_$(name)"
 phase = "real"
-x_min = 0.0
-x_max = 500.0
-n_bins = 100
+x_min = $(low)
+x_max = $(high)
+n_bins = $(bins)
+misbinning_max_normalized_distance = $(max_normalized_distance)
 
-[observables.higgs_log_energy]
-title = "H log E"
-type_description = "AL,LO"
-quantity = "higgs_energy"
+[observables.higgs_$(name)]
+title = "Higgs $(name)"
+quantity = "higgs_$(name)"
+phase = "real"
+x_min = $(low)
+x_max = $(high)
+n_bins = $(bins)
+misbinning_max_normalized_distance = $(max_normalized_distance)
+
+[observables.jet_$(name)]
+title = "jet $(name)"
+quantity = "jet_$(name)"
+phase = "real"
+x_min = $(low)
+x_max = $(high)
+n_bins = $(bins)
+misbinning_max_normalized_distance = $(max_normalized_distance)
+' ''',
+]
+
+[[command_blocks]]
+name = "configure_log_spectrum"
+commands = [
+    '''set process -p $(process) -i $(integrand) string '
+[observables.top_log_$(name)]
+title = "top log10 $(name)"
+quantity = "top_$(name)"
 value_transform = "log10"
 phase = "real"
 x_min = 0.0
 x_max = 5.0
 n_bins = 100
+misbinning_max_normalized_distance = $(max_normalized_distance)
 
-[observables.higgs_pt]
-title = "H pt"
-type_description = "AL,LO"
-quantity = "higgs_pt"
-phase = "real"
-x_min = 0.0
-x_max = 500.0
-n_bins = 100
-
-[observables.higgs_log_pt]
-title = "H log pt"
-type_description = "AL,LO"
-quantity = "higgs_pt"
+[observables.higgs_log_$(name)]
+title = "Higgs log10 $(name)"
+quantity = "higgs_$(name)"
 value_transform = "log10"
 phase = "real"
 x_min = 0.0
 x_max = 5.0
 n_bins = 100
+misbinning_max_normalized_distance = $(max_normalized_distance)
 
-[observables.higgs_y]
-title = "H y"
-type_description = "AL,LO"
-quantity = "higgs_y"
-phase = "real"
-x_min = -6.0
-x_max =  6.0
-n_bins = 60
-
-[observables.higgs_eta]
-title = "H eta"
-type_description = "AL,LO"
-quantity = "higgs_eta"
-phase = "real"
-x_min = -6.0
-x_max =  6.0
-n_bins = 60
-
-# Top quark observables
-
-[observables.top_energy]
-title = "top E"
-type_description = "AL,LO"
-quantity = "top_energy"
-phase = "real"
-x_min = 0.0
-x_max = 500.0
-n_bins = 100
-
-[observables.top_log_energy]
-title = "top log E"
-type_description = "AL,LO"
-quantity = "top_energy"
+[observables.jet_log_$(name)]
+title = "jet log10 $(name)"
+quantity = "jet_$(name)"
 value_transform = "log10"
 phase = "real"
 x_min = 0.0
 x_max = 5.0
 n_bins = 100
-
-[observables.top_pt]
-title = "top pt"
-type_description = "AL,LO"
-quantity = "top_pt"
-phase = "real"
-x_min = 0.0
-x_max = 500.0
-n_bins = 100
-
-[observables.top_log_pt]
-title = "top log pt"
-type_description = "AL,LO"
-quantity = "top_pt"
-value_transform = "log10"
-phase = "real"
-x_min = 0.0
-x_max = 5.0
-n_bins = 100
-
-[observables.top_y]
-title = "top y"
-type_description = "AL,LO"
-quantity = "top_y"
-phase = "real"
-x_min = -6.0
-x_max =  6.0
-n_bins = 60
-
-[observables.top_eta]
-title = "top eta"
-type_description = "AL,LO"
-quantity = "top_eta"
-phase = "real"
-x_min = -6.0
-x_max =  6.0
-n_bins = 60
-
-# Jet observables
-
-[observables.jet_energy]
-title = "jet E"
-type_description = "AL,LO"
-quantity = "jet_energy"
-phase = "real"
-x_min = 0.0
-x_max = 500.0
-n_bins = 100
-
-[observables.jet_log_energy]
-title = "jet log E"
-type_description = "AL,LO"
-quantity = "jet_energy"
-value_transform = "log10"
-phase = "real"
-x_min = 0.0
-x_max = 5.0
-n_bins = 100
-
-[observables.jet_pt]
-title = "jet pt"
-type_description = "AL,LO"
-quantity = "jet_pt"
-phase = "real"
-x_min = 0.0
-x_max = 500.0
-n_bins = 100
-
-[observables.jet_log_pt]
-title = "jet log pt"
-type_description = "AL,LO"
-quantity = "jet_pt"
-value_transform = "log10"
-phase = "real"
-x_min = 0.0
-x_max = 5.0
-n_bins = 100
-
-[observables.jet_y]
-title = "jet y"
-type_description = "AL,LO"
-quantity = "jet_y"
-phase = "real"
-x_min = -6.0
-x_max =  6.0
-n_bins = 60
-
-[observables.jet_eta]
-title = "jet eta"
-type_description = "AL,LO"
-quantity = "jet_eta"
-phase = "real"
-x_min = -6.0
-x_max =  6.0
-n_bins = 60
-
-[observables.jet_count_hist]
-quantity = "jet_count"
-entry_selection = "all"
-phase = "real"
-kind = "discrete"
-domain = { type = "explicit_range", min = 0, max = 1 }
-
-'"""]
+misbinning_max_normalized_distance = $(max_normalized_distance)
+' ''',
+]

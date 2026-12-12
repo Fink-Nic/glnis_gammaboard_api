@@ -1,0 +1,338 @@
+# gamma* -> t t~ NLO correction, sqrt(p^2) = 400 GeV, one integrand per paper diagram.
+# Reference: arXiv:2203.11038v1, section 7.1, Figure 13 (B.1, B.2) and Table 4 (first
+# column). https://arxiv.org/pdf/2203.11038v1
+# LO/NLO/NNLO cards hold perturbative increments, not cumulative results.
+#
+# gamma* variant of the e+ e- -> a* -> t t~ cards, in the paper's own normalization:
+# a single off-shell photon at rest with p^2 = (400 GeV)^2 decays to t t~. The
+# polarization sum is -g^{mu nu} (Feynman gauge) with the paper's 1/2 average (each
+# DOT carries numerator_prefactor = "1/2"), and integral_unit = "none" reports
+# sigma_{gamma*} in GeV^-2, so Table 4 values are targets directly, without the
+# K = 0.384656144237130 pb conversion of the e+e- cards. GammaLoop's acceptance test
+# tests/tests/test_nlo_acceptance/gamma_star_ttx.rs uses the same normalization: its
+# analytic pole-mass LO is 1.387581507745 GeV^-2 against the paper's 1.387586.
+# On-shell top mass; MS-bar fields and strong coupling, mu_r = m_t; no running.
+# Xi is already included in the paper values and in the generated group weights.
+#
+# Energy histograms agree with the e+e- cards up to the factor K. Histograms measured
+# against the z axis (cos theta, y, eta, pT) do not: the -g^{mu nu} rate is a rotation
+# scalar, so they carry no beam direction.
+#
+# integrand  paper  Xi  target [GeV^-2]   Delta[%]  error [GeV^-2]
+# NLO_B-1    B.1    1   2.52705e-01       0.034     8.592e-05
+# NLO_B-2    B.2    2   1.80050e-01       0.049     8.822e-05
+# Printed NLO total: 4.3276e-01 +/- 1.212e-04 GeV^-2 (0.028%); analytic benchmark
+# 4.32831e-01.
+#
+# From GammaBoard's resources directory after installing this card:
+#   gammaloop states/gammaboard_nis/a_ttx/NLO/a_ttx_NLO_OS.toml run generate
+# Override the state directory with -s PATH; generate replaces the active processes.
+# Misbinning mitigation for every continuous histogram (default 0 = off):
+#   ... run generate -D max_normalized_distance=0.5
+# Re-apply the observables to one integrand of a generated state:
+#   ... run configure_observables -D process=a_ttx -D integrand=<integrand> \
+#       -D max_normalized_distance=0.5
+# followed by "save state -o".
+#
+# Each paper diagram is pinned as graphs/<graph>.dot, named after the paper
+# (X.n -> X-n.dot), and becomes its own integrand, so integrand names no longer
+# depend on GammaLoop's graph-group numbering. The DOT files were exported by
+# GammaLoop 323cf460c3; each holds one group master whose overall factor carries
+# its grouped partners (symmetry factor Xi below).
+
+[cli_settings.state]
+folder = "./states/gammaboard_nis/a_ttx/NLO/state_NLO_OS"
+
+[cli_settings.global.n_cores]
+feyngen = 8
+generate = 8
+compile = 8
+integrate = 8
+
+[cli_settings.global.generation]
+explicit_orientation_sum_only = false
+vector_polarization_sum_gauge = "Feynman"
+
+[cli_settings.global.generation.evaluator]
+do_algebra = false
+iterative_orientation_optimization = false
+store_atom = true
+compile = true
+summed = false
+summed_function_map = true
+
+[cli_settings.global.generation.compile]
+compilation_mode = "symjit"
+optimization_level = "O3"
+fast_math = true
+unsafe_math = true
+custom = []
+
+[cli_settings.global.generation.threshold_subtraction]
+enable_thresholds = true
+check_esurface_at_generation = true
+esurface_existence_threshold = 1.0e-7
+skip_thresholds_that_are_cuts = true
+disable_integrated_ct = false
+
+[cli_settings.global.generation.tropical_subgraph_table]
+panic_on_fail = true
+disable_tropical_generation = true
+
+[cli_settings.global.generation.uv]
+softct = false
+inner_products = true
+generate_integrated = true
+subtract_uv = true
+final_integrand = "ThreeD"
+local_uv_cts_from_expanded_4d_integrands = false
+orchestrator = "hedge_poset"
+
+[cli_settings.global.generation.uv.renormalization_prescription]
+log_divergent = "MUV"
+massive_power_divergent = "MUV"
+massless_power_divergent = "MUV"
+
+[[cli_settings.global.generation.uv.renormalization_prescription.overrides]]
+prescription = "OS"
+[cli_settings.global.generation.uv.renormalization_prescription.overrides.ct_identifier]
+external_pdg_set = [-6, 6]
+# Match every top self-energy, including NNLO ghost-containing interiors.
+# internal_pdg_set = [6, 21] would miss part of the NNLO OS mass prescription.
+
+[cli_settings.global.generation.uv.vakint]
+normalization = "MSbar"
+additional_normalization = "1"
+form_exe_path = "form"
+
+# A single off-shell photon at rest with p^2 = (400 GeV)^2. "summed" applies -g^{mu nu}
+# (Feynman gauge); the 1/2 polarization average is part of each diagram's prefactor.
+# These must be the runtime defaults before "generate existing".
+[default_runtime_settings.kinematics]
+e_cm = 400.0
+[default_runtime_settings.kinematics.externals]
+type = "constant"
+[default_runtime_settings.kinematics.externals.data]
+momenta = [[400.0, 0.0, 0.0, 0.0]]
+helicities = ["summed"]
+
+[default_runtime_settings.general]
+evaluator_method = "SummedFunctionMap"
+enable_cache = false
+debug_cache = false
+generate_events = false
+store_additional_weights_in_event = false
+# "none" reports sigma_{gamma*} in GeV^-2, the unit of the paper's Table 4.
+integral_unit = "none"
+disable_flux_factor = false
+mu_r = 173.0
+m_uv = 173.0
+
+[default_runtime_settings.integrator]
+# Smoke-run budget, NOT the statistics needed for the Table 4 errors.
+n_start = 500
+n_increase = 0
+n_max = 500
+seed = 1337
+integrated_phase = "real"
+[default_runtime_settings.integrator.observables_output]
+format = ["hwu", "json"]
+
+[default_runtime_settings.sampling]
+graphs = "monte_carlo"
+graph_names = []
+orientations = "summed"
+sampling_multichanneling = true
+sampling_channels = "monte_carlo"
+sampling_channel_weight = "ose"
+default_channel_selection = ["auto:optimized_lmb"]
+
+[default_runtime_settings.subtraction]
+esurface_existence_threshold = 1.0e-7
+disable_threshold_subtraction = false
+
+[[default_runtime_settings.stability.rotation_axis]]
+type = "z"
+[[default_runtime_settings.stability.rotation_axis]]
+type = "x"
+[[default_runtime_settings.stability.rotation_axis]]
+type = "y"
+[[default_runtime_settings.stability.levels]]
+precision = "Double"
+required_precision_for_re = 1.0e-5
+required_precision_for_im = 1.0e-5
+escalate_for_large_weight_threshold = 0.99
+[[default_runtime_settings.stability.levels]]
+precision = "Quad"
+required_precision_for_re = 1.0e-8
+required_precision_for_im = 1.0e-8
+escalate_for_large_weight_threshold = -1.0
+
+[[command_blocks]]
+name = "set_model_parameters"
+commands = [
+    "set model MT=173.0 WT=0.0 ymt=173.0 aS=0.118 aEWM1=132.507 Gf=1.166390e-05 MZ=91.188 MH=125.0",
+]
+
+# ---------------------------------------------------------------------------
+# Command blocks. Each paper diagram becomes its own integrand NLO_<graph>
+# in process a_ttx, imported from graphs/<graph>.dot.
+# ---------------------------------------------------------------------------
+
+[[command_blocks]]
+name = "generate"
+commands = [
+    "run setup",
+    "run diagrams -D max_normalized_distance=$(max_normalized_distance:0.0)",
+    "save state -o",
+]
+
+[[command_blocks]]
+name = "setup"
+commands = [
+    "import model sm-default.json",
+    "run set_model_parameters",
+    "remove processes",
+]
+
+[[command_blocks]]
+name = "diagram"
+commands = [
+    "run import_graph generate_integrand configure_observables -D process=a_ttx -D integrand=NLO_$(graph)",
+]
+
+[[command_blocks]]
+name = "import_graph"
+commands = [
+    '''import graphs $(graph_dir:./states/gammaboard_nis/a_ttx/NLO/graphs)/$(graph).dot -p $(process) -i $(integrand)
+--process-spec 'a > t t~ | a t t~ g ghG ghG~ QCD^2==2 QED^2==2 [{{2}} QCD=1]' ''',
+]
+
+[[command_blocks]]
+name = "generate_integrand"
+commands = ["generate existing -p $(process) -i $(integrand)"]
+
+[[command_blocks]]
+name = "diagrams"
+commands = [
+    "run diagram -D graph=B-1",
+    "run diagram -D graph=B-2",
+]
+
+# ---------------------------------------------------------------------------
+# Observables. Every integrand of the LO, NLO and NNLO cards gets this same
+# definition, so GammaBoard campaigns can combine diagrams and orders.
+# Top and jet histograms are diagnostics, not event-selection cuts. Jets use
+# anti-kt R=0.4 and min_jpt=20 GeV; omitting clustered_pdgs clusters the massless
+# QCD species of the model. jet_count covers 0..2 jets (NNLO double-real cuts).
+# max_normalized_distance sets misbinning_max_normalized_distance on every
+# continuous histogram (in bin widths of that histogram; 0 = ordinary filling).
+# ---------------------------------------------------------------------------
+
+[[command_blocks]]
+name = "configure_observables"
+commands = [
+    '''set process -p $(process) -i $(integrand) string '
+[quantities.integral]
+type = "integral"
+
+[observables.integral]
+title = "inclusive cross section"
+quantity = "integral"
+phase = "real"
+kind = "discrete"
+domain = { type = "single_bin" }
+labels = { type = "custom", labels = ["total integral"] }
+
+[quantities.jet_count]
+type = "jet"
+computation = "count"
+algorithm = "anti_kt"
+dR = 0.4
+min_jpt = 20.0
+ordering = "PT"
+order = "Descending"
+
+[observables.jet_count]
+title = "jet multiplicity"
+quantity = "jet_count"
+phase = "real"
+kind = "discrete"
+domain = { type = "explicit_range", min = 0, max = 2 }
+' ''',
+    "run configure_spectrum -D name=energy -D quantity=E -D low=0.0 -D high=500.0 -D bins=100",
+    "run configure_spectrum -D name=pt -D quantity=PT -D low=0.0 -D high=500.0 -D bins=100",
+    "run configure_spectrum -D name=y -D quantity=y -D low=-6.0 -D high=6.0 -D bins=60",
+    "run configure_spectrum -D name=eta -D quantity=eta -D low=-6.0 -D high=6.0 -D bins=60",
+    "run configure_spectrum -D name=cos_theta -D quantity=CosTheta -D low=-1.0 -D high=1.0 -D bins=40",
+    "run configure_log_spectrum -D name=energy",
+    "run configure_log_spectrum -D name=pt",
+]
+
+[[command_blocks]]
+name = "configure_spectrum"
+commands = [
+    '''set process -p $(process) -i $(integrand) string '
+[quantities.top_$(name)]
+type = "particle"
+computation = "scalar"
+pdgs = [-6, 6]
+quantity = "$(quantity)"
+ordering = "Quantity"
+order = "Descending"
+
+[quantities.jet_$(name)]
+type = "jet"
+computation = "scalar"
+quantity = "$(quantity)"
+algorithm = "anti_kt"
+dR = 0.4
+min_jpt = 20.0
+ordering = "PT"
+order = "Descending"
+
+[observables.top_$(name)]
+title = "top $(name)"
+quantity = "top_$(name)"
+phase = "real"
+x_min = $(low)
+x_max = $(high)
+n_bins = $(bins)
+misbinning_max_normalized_distance = $(max_normalized_distance)
+
+[observables.jet_$(name)]
+title = "jet $(name)"
+quantity = "jet_$(name)"
+phase = "real"
+x_min = $(low)
+x_max = $(high)
+n_bins = $(bins)
+misbinning_max_normalized_distance = $(max_normalized_distance)
+' ''',
+]
+
+[[command_blocks]]
+name = "configure_log_spectrum"
+commands = [
+    '''set process -p $(process) -i $(integrand) string '
+[observables.top_log_$(name)]
+title = "top log10 $(name)"
+quantity = "top_$(name)"
+value_transform = "log10"
+phase = "real"
+x_min = 0.0
+x_max = 5.0
+n_bins = 100
+misbinning_max_normalized_distance = $(max_normalized_distance)
+
+[observables.jet_log_$(name)]
+title = "jet log10 $(name)"
+quantity = "jet_$(name)"
+value_transform = "log10"
+phase = "real"
+x_min = 0.0
+x_max = 5.0
+n_bins = 100
+misbinning_max_normalized_distance = $(max_normalized_distance)
+' ''',
+]
