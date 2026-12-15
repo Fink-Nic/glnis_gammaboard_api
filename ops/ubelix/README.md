@@ -5,6 +5,8 @@ on a standard Python 3.13 / Debian Bookworm base. There is no Nix installation,
 CUDA toolkit build, driver installation, or custom library-discovery code in the
 container. The default image is core-only. GammaBoard runs its evaluator in its
 own environment; that does not require a GammaLoop backend in this sampler image.
+GammaBoard's process SDK is compiled from its `main` branch during the build with
+a temporary Rust toolchain, which the build removes afterwards.
 
 Use the optional native backend only when the sampler itself reads GammaLoop
 states for coordinate mappings. `--with-gammaloop` adds the Rust companion,
@@ -36,7 +38,8 @@ images are stored alongside the shared checkout.
 The helper needs only the Python standard library and `sbatch`. Apptainer must
 be available on the compute node; UBELIX normally provides it without loading a
 module. No GPU allocation is needed to build or perform the CPU smoke test.
-Compute nodes need access to Docker Hub, PyPI, the PyTorch wheel index and GitHub.
+Compute nodes need access to Docker Hub, PyPI, the PyTorch wheel index, GitHub,
+the Rust installer (`sh.rustup.rs`, `static.rust-lang.org`) and crates.io.
 See the official [container guide](https://hpc-unibe-ch.github.io/runjobs/scheduled-jobs/container-jobs/).
 
 Defaults are account `gratis`, partition `epyc2`, four CPUs, 32 GB RAM and two
@@ -98,7 +101,9 @@ Remove old build directories only after their jobs finish. The archive and
 helper remain available to diagnose or reproduce the source used by a job.
 The Python base tag and unpinned Python/Git dependencies can change between
 builds; the record and installed-package manifest describe what was actually
-built. This is not a fully locked package environment.
+built. This is not a fully locked package environment. The manifest records the
+GammaBoard commit of the installed process SDK; run the image with a GammaBoard
+service of that revision.
 
 For a local build on a machine with working Apptainer, run from the checkout:
 
@@ -261,6 +266,8 @@ Remaining cluster checks:
 4. Confirm data/checkpoint binds are writable where intended, and send a small
    GammaBoard training/inference task through the process protocol. Test a
    deliberately failed build and verify it leaves the previous SIF usable.
+5. Rebuild the core image with the compiled GammaBoard process SDK and repeat the
+   CPU and GPU smoke checks; the results above predate it.
 
 Keep the job logs and record the tested GPU, driver, image hash and package
 manifest before treating an image as validated for cluster production.

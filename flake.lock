@@ -36,11 +36,11 @@
     "gammaboard-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1793957996,
-        "narHash": "sha256-b3VaWZvAt8SYGqKt+0/EK9bBSVAtUpqMrIjaoH7tw6k=",
+        "lastModified": 1797259749,
+        "narHash": "sha256-vz/Tf1ZJvg6aL0E7uaU6Fa2X3IxLlRqyfGnF52kgccY=",
         "owner": "alphal00p",
         "repo": "gammaboard",
-        "rev": "9566304070ab5bba72bbac26c66bb239b0de5246",
+        "rev": "ec04de4c930a91e60bdb5dea1e468fe3f85f38b7",
         "type": "github"
       },
       "original": {
