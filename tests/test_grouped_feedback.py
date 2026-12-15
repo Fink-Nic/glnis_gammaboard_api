@@ -58,10 +58,27 @@ def build(cls, settings, *, views=VIEWS, **kwargs):
                **deepcopy(settings), **kwargs)
 
 
+def _assert_nested_equal(actual, expected):
+    if isinstance(expected, torch.Tensor):
+        assert isinstance(actual, torch.Tensor)
+        assert torch.equal(actual, expected)
+    elif isinstance(expected, dict):
+        assert isinstance(actual, dict) and set(actual.keys()) == set(expected.keys())
+        for k in expected:
+            _assert_nested_equal(actual[k], expected[k])
+    elif isinstance(expected, (list, tuple)):
+        assert type(actual) is type(expected) and len(actual) == len(expected)
+        for a, e in zip(actual, expected):
+            _assert_nested_equal(a, e)
+    else:
+        assert actual == expected
+
+
 def state(sampler):
     """Everything feedback may change, copied for exact comparison."""
     status = sampler.orchestrator.training_status
     optimizer = sampler.orchestrator.optimizer
+    scheduler = sampler.orchestrator.scheduler
     return {
         "counters": (status.num_generated, status.num_ingested, status.step, status.total_trained_samples),
         "loss_history": list(status.loss_history),
@@ -70,6 +87,8 @@ def state(sampler):
         "pending": list(sampler.pending_mapping_weights),
         "parameters": parameters(sampler),
         "optimizer": None if optimizer is None else deepcopy(optimizer.state_dict()),
+        "scheduler": None if scheduler is None else deepcopy(scheduler.state_dict()),
+        "rng": torch.get_rng_state().clone(),
     }
 
 
@@ -82,7 +101,9 @@ def assert_same_state(actual, expected):
         assert torch.equal(actual["ingested"].view(torch.int64), expected["ingested"].view(torch.int64))
     for name, tensor in expected["parameters"].items():
         torch.testing.assert_close(actual["parameters"][name], tensor, rtol=0, atol=0)
-    assert repr(actual["optimizer"]) == repr(expected["optimizer"])
+    _assert_nested_equal(actual["optimizer"], expected["optimizer"])
+    _assert_nested_equal(actual["scheduler"], expected["scheduler"])
+    assert torch.equal(actual["rng"], expected["rng"])
 
 
 # --- metadata ---------------------------------------------------------------------------------------------
@@ -97,9 +118,11 @@ def test_group_mean_wrapping_gammaloop_keeps_child_metadata_and_views():
     assert parsed == GammaLoopEvaluatorMetadata("/states/example", 1, "default", False, "x_space",
                                                 ["x0", "x1"], views=VIEWS)
     assert metadata == original
-    # A GammaBoard group of another child is not GammaLoop metadata, but its views are still known.
-    unit = grouped({"kind": "unit", "continuous_dims": VIEW_DIMS})
-    assert parse_gammaloop_metadata(unit) is None and group_mean_views(unit) == VIEWS
+    # A GammaBoard group of another child (including opaque default `{}`) is not GammaLoop metadata,
+    # but its views are still known.
+    for other_child in ({"kind": "unit", "continuous_dims": VIEW_DIMS}, {}, {"state_folder": "/states/example"}):
+        wrapped = grouped(other_child)
+        assert parse_gammaloop_metadata(wrapped) is None and group_mean_views(wrapped) == VIEWS
     for other in (None, {}, CHILD, {"kind": "unit"}):
         assert group_mean_views(other) is None
     # JSON round trips keep the integer view count.
@@ -115,7 +138,6 @@ def test_group_mean_wrapping_gammaloop_keeps_child_metadata_and_views():
     (grouped(views="2"), "views"),
     ({"kind": "group_mean", "views": 2}, "child"),
     ({"kind": "group_mean", "views": 2, "child": "gammaloop"}, "child"),
-    ({"kind": "group_mean", "views": 2, "child": {"state_folder": "/states/example"}}, "child"),
     (grouped(grouped()), "nested"),
 ])
 def test_malformed_group_mean_metadata_is_refused(metadata, match):
@@ -271,8 +293,8 @@ def test_grouped_checkpoint_with_outstanding_feedback_resumes_exactly(tmp_path, 
     for name, tensor in expected_parameters.items():
         torch.testing.assert_close(parameters(restored)[name], tensor, rtol=0, atol=0)
     assert status.step == 2
-    # Metadata that no longer describes the packed domain is refused on restore.
-    with pytest.raises(ValueError, match="purely continuous"):
+    # Metadata that changes group_mean views is refused on exact restore.
+    with pytest.raises(ValueError, match="group_mean views"):
         GammaBoardProcessSampler.from_snapshot(snapshot=checkpoint, domain=sampler.domain,
                                                evaluator_metadata=grouped(views=4))
 
@@ -432,3 +454,63 @@ def test_training_status_refuses_nonfinite_targets_without_changes(importance_we
         assert json.dumps(status.result.to_json_dict()) == before[2]
     status.add_feedback_data(np.array([3., 4.]), importance_weighted=importance_weighted)
     assert status.test_ready_for_training() and status.result.n_points == 4
+
+
+def test_grouped_restore_rejects_regrouping_and_from_stage_inference_works(tmp_path, sampler_settings):
+    settings = deepcopy(sampler_settings)
+    settings["save_path"] = str(tmp_path / "train.pt")
+    domain = RectangularDomain((), 6)
+    sampler = GammaBoardProcessSampler(domain=domain, evaluator_metadata=grouped(views=3), **settings)
+    batch = sampler.generate(4)
+    snap = sampler.snapshot()
+    sampler.checkpoint_committed(snapshot=snap)
+    # Same-width regrouping (3x2 -> 2x3) or removing grouping must fail on exact restore.
+    for changed in (grouped(views=2), CHILD, {}):
+        with pytest.raises(ValueError, match="group_mean views"):
+            GammaBoardProcessSampler.from_snapshot(snapshot=snap, domain=domain, evaluator_metadata=changed)
+    # Valid grouped from_stage -> fresh inference stage works.
+    sampler.feedback(Feedback(wire(GammaBoardProcessSampler, batch, group_mean(batch, views=3))))
+    while (b := sampler.generate(8)) is not GenerationStatus.FINISHED:
+        sampler.feedback(Feedback(wire(GammaBoardProcessSampler, b, group_mean(b, views=3))))
+    final_snap = sampler.snapshot()
+    sampler.checkpoint_committed(snapshot=final_snap)
+    inf = GammaBoardProcessSampler.from_stage(
+        source_state=final_snap, source_args={},
+        init_args={"save_path": str(tmp_path / "inf.pt"), "orchestrator": {"training_steps": 0, "seed": 77}},
+        domain=domain, evaluator_metadata=grouped(views=3))
+    assert inf.views == 3 and inf.training_status.inference
+    inf_batch = inf.generate(4)
+    assert inf_batch.xs_continuous.shape == (4, 6) and np.isfinite(inf_batch.weights).all()
+
+
+def test_checked_feedback_rejects_list_labels_and_invalid_prefixes():
+    requested = np.array([0, 1], dtype=np.uint64)
+    fb = Feedback(np.array([1., 2.]), StratumAssignments(((0,), (1,)), requested.copy(), requested.copy()))
+    fb.strata.requested_labels = [0, 1]
+    fb.strata.actual_labels = [0, 0]
+    with pytest.raises(ValueError, match="numpy integer array"):
+        checked_feedback_values(fb)
+    fb2 = Feedback(np.array([1., 2.]), StratumAssignments(((0,), (1,)), requested.copy(), requested.copy()))
+    fb2.strata.prefixes = ()
+    with pytest.raises(ValueError, match="prefixes"):
+        checked_feedback_values(fb2)
+
+
+def test_loss_config_rejects_invalid_stratum_weights():
+    from glnis.core.nn.losses import LossConfig
+    for bad in (np.nan, "unknown", 42, None):
+        with pytest.raises(ValueError, match="stratum weight"):
+            LossConfig(stratum_weights=bad)
+
+
+def test_worker_generate_rolls_back_on_float64_overflow(sampler_settings):
+    sampler = GammaBoardProcessSampler(domain=RectangularDomain((), 2), **deepcopy(sampler_settings))
+    before = (sampler.training_status.num_generated, sampler.training_status.produced_batches)
+    orig = sampler._apply_mapping
+    def overflowing_map(xs_d, xs_c, inverse=False):
+        xs_d, xs_c, jac, iw = orig(xs_d, xs_c, inverse=inverse)
+        return xs_d, np.full_like(xs_c, np.float128(1e400) if hasattr(np, "float128") else np.inf, dtype=object if not hasattr(np, "float128") else np.float128), jac, iw
+    sampler._apply_mapping = overflowing_map
+    with pytest.raises(ValueError, match="finite"):
+        sampler.generate(4)
+    assert (sampler.training_status.num_generated, sampler.training_status.produced_batches) == before

@@ -22,6 +22,10 @@ class LossConfig(Config):
             raise ValueError("loss.threshold must be positive and finite")
         if type(self.normalize_across_training_steps) is not bool:
             raise ValueError("loss.normalize_across_training_steps must be bool")
+        if type(self.stratified) is not bool:
+            raise ValueError("loss.stratified must be bool")
+        if self.stratum_weights not in ("variance", "mass", "uniform"):
+            raise ValueError(f"Unknown stratum weight type: {self.stratum_weights!r}")
 
 
 class Loss(BuildFromKind, ABC):

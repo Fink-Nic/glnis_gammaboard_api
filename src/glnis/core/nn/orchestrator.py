@@ -44,14 +44,31 @@ def checked_feedback_values(feedback: Feedback) -> NDArray:
         raise ValueError(f"feedback has {len(nonfinite)} nonfinite values, first at row {int(nonfinite[0])}; "
                          "a failed evaluation must fail its batch rather than reach training")
     strata = feedback.strata
-    if strata is not None:
-        for name in ("requested_labels", "actual_labels"):
-            labels = np.asarray(getattr(strata, name))
-            if (labels.shape != unmasked.shape or labels.dtype.kind not in "iu"
-                    or (labels < 0).any() or (labels >= len(strata.prefixes)).any()):
-                raise ValueError(f"feedback stratum {name} must label every value within its "
-                                 f"{len(strata.prefixes)} prefixes")
-    values = np.asarray(feedback.values, dtype=np.float64)
+    if strata is None:
+        return unmasked.astype(np.float64, copy=False)
+    prefixes = getattr(strata, "prefixes", None)
+    if not isinstance(prefixes, (list, tuple)) or not prefixes:
+        raise ValueError("feedback strata must provide a nonempty prefixes table")
+    prefix_len = None
+    for prefix in prefixes:
+        if not isinstance(prefix, (list, tuple)) or any(type(v) is not int for v in prefix):
+            raise ValueError("feedback strata prefixes must be tuples of integers")
+        if prefix_len is None:
+            prefix_len = len(prefix)
+        elif len(prefix) != prefix_len:
+            raise ValueError("feedback strata prefixes must have consistent length")
+    validated = {}
+    for name in ("requested_labels", "actual_labels"):
+        raw = getattr(strata, name)
+        if not isinstance(raw, np.ndarray):
+            raise ValueError(f"feedback stratum {name} must be a numpy integer array")
+        if (raw.shape != unmasked.shape or raw.dtype.kind not in "iu"
+                or (raw < 0).any() or (raw >= len(prefixes)).any()):
+            raise ValueError(f"feedback stratum {name} must label every value within its "
+                             f"{len(prefixes)} prefixes")
+        validated[name] = raw
+    values = np.where(validated["requested_labels"] == validated["actual_labels"],
+                      unmasked.astype(np.float64, copy=False), 0.0)
     if values.shape != unmasked.shape or not np.isfinite(values).all():
         raise ValueError("masked feedback values must be finite and match the unmasked values")
     return values

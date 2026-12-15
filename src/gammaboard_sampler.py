@@ -52,9 +52,9 @@ def group_mean_views(evaluator_metadata) -> int | None:
     if type(views) is not int or views < 1:
         raise ValueError(f"group_mean evaluator metadata needs a positive integer views, got {views!r}")
     child = evaluator_metadata.get("child")
-    if not isinstance(child, dict) or not isinstance(child.get("kind"), str):
+    if not isinstance(child, dict):
         raise ValueError("group_mean evaluator metadata needs the child evaluator's metadata table")
-    if child["kind"] == "group_mean":
+    if child.get("kind") == "group_mean":
         raise ValueError("nested group_mean evaluators are unsupported")
     return views
 
@@ -64,7 +64,7 @@ def parse_gammaloop_metadata(evaluator_metadata):
     views = group_mean_views(evaluator_metadata)
     if views is not None:
         child = evaluator_metadata["child"]
-        return GammaLoopEvaluatorMetadata.from_dict(child, views=views) if child["kind"] == "gammaloop" else None
+        return GammaLoopEvaluatorMetadata.from_dict(child, views=views) if child.get("kind") == "gammaloop" else None
     if not evaluator_metadata or evaluator_metadata.get("kind") != "gammaloop":
         return None
     return GammaLoopEvaluatorMetadata.from_dict(evaluator_metadata)
@@ -234,6 +234,8 @@ class GammaBoardSampler(Sampler):
         for name in ("module", "mapping", "graph_properties", "parser"):
             if getattr(cfg, name) != getattr(saved, name):
                 raise ValueError(f"cannot override {name} during restore; use from_stage for a fresh training run")
+        if group_mean_views(cfg.evaluator_metadata) != group_mean_views(saved.evaluator_metadata):
+            raise ValueError("cannot change group_mean views during restore; use from_stage for a fresh training run")
         return cls(domain=domain, cfg=cfg, snapshot=snapshot)
 
     @classmethod
@@ -300,12 +302,19 @@ class GammaBoardSampler(Sampler):
                 if not self.WEIGHTED_FEEDBACK and result.training_remaining is not None:
                     self.pending_mapping_weights.extend(mapping_weight.tolist())
             if self.WEIGHTED_FEEDBACK:
-                # Match the process codec before committing a pending draw: a draw
-                # the worker cannot send would shift all later feedback.
-                if not np.isfinite(result.weights).all() or (result.weights <= 0).any():
+                # Match the float64 wire codec before committing a pending draw: a draw
+                # the worker cannot encode would shift all later feedback.
+                weights_f64 = np.asarray(result.weights, dtype=np.float64)
+                if not np.isfinite(weights_f64).all() or (weights_f64 <= 0).any():
                     raise ValueError("sampling weights must be finite and positive")
-                if not np.isfinite(result.xs_continuous).all():
+                xs_continuous_f64 = np.asarray(result.xs_continuous, dtype=np.float64)
+                if not np.isfinite(xs_continuous_f64).all():
                     raise ValueError("continuous inputs must be finite")
+                xs_discrete = np.asarray(result.xs_discrete)
+                for index, cardinality in enumerate(self.discrete_cardinalities):
+                    col = xs_discrete[:, index]
+                    if (col < 0).any() or (col >= cardinality).any():
+                        raise ValueError("discrete inputs must lie within domain cardinalities")
         except BaseException:
             # No feedback will arrive for this draw. Keep earlier draws in order.
             status.num_generated, status.produced_batches = recorded
