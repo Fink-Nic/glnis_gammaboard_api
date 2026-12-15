@@ -66,6 +66,14 @@ def test_lazy_execution_keeps_compiler_state_outside_snapshots(tmp_path, sampler
     assert not restored.orchestrator.module.training
 
 
+def test_execution_defaults_to_eager(sampler_settings, monkeypatch):
+    monkeypatch.setattr(torch, "compile", lambda *args, **kwargs: pytest.fail("eager default compiled"))
+    assert "execution" not in sampler_settings["orchestrator"]
+    sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), **sampler_settings)
+    assert type(sampler.orchestrator.execution) is SamplerExecution
+    assert sampler.orchestrator.execution.sample == sampler.orchestrator.module.sample
+
+
 @pytest.mark.parametrize("disabled", ["sample", "prob"])
 def test_execution_can_compile_selected_method(sampler_settings, monkeypatch, disabled):
     compiled = []
@@ -76,10 +84,34 @@ def test_execution_can_compile_selected_method(sampler_settings, monkeypatch, di
     assert getattr(sampler.orchestrator.execution, disabled) == getattr(sampler.orchestrator.module, disabled)
 
 
-@pytest.mark.parametrize("options", [{"backend": ""}, {"sample": None}, {"prob": []}])
+@pytest.mark.parametrize("options", [{"backend": ""}, {"sample": None}, {"prob": []},
+                                     {"backend": "eager", "sample": {"mode": "reduce-overhead"}},
+                                     {"prob": {"backend": "aot_eager", "mode": "max-autotune"}}])
 def test_invalid_compile_configuration(options):
     with pytest.raises(ValueError, match="execution"):
         TorchCompileConfig.from_kwargs(**options)
+
+
+@pytest.mark.parametrize("method, expected, cuda_graphs", [
+    ({"mode": "default"}, {"fallback_random": True}, False),
+    ({"mode": "reduce-overhead"}, {"triton.cudagraphs": True, "fallback_random": True}, True),
+    ({"mode": "max-autotune", "options": {"triton.cudagraphs": False, "fallback_random": False}},
+     {"max_autotune": True, "coordinate_descent_tuning": True, "triton.cudagraphs": False,
+      "fallback_random": False}, False),
+])
+def test_inductor_mode_combines_with_options(monkeypatch, method, expected, cuda_graphs):
+    from types import SimpleNamespace
+
+    compiled = []
+    monkeypatch.setenv("TRITON_DEFAULT_FP_FUSION", "1")
+    monkeypatch.setattr(torch, "compile", lambda method, **kwargs: compiled.append(kwargs) or method)
+    original = deepcopy(method)
+    module = SimpleNamespace(sample=lambda: None, prob=lambda: None)
+    execution = SamplerExecution.from_kwargs(module=module, kind="torch_compile", sample=method, prob=False)
+    assert method == original
+    assert len(compiled) == 1 and "mode" not in compiled[0]
+    assert compiled[0]["options"] == expected
+    assert execution.cuda_graphs is cuda_graphs
 
 
 @pytest.mark.parametrize("override", [None, "0", "1"])
@@ -114,6 +146,8 @@ def test_compiled_checkpoint_in_fresh_process(tmp_path, sampler_settings):
                                                 "backend": backend, "sample": options, "prob": options})
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), save_path=str(tmp_path / "checkpoint.pt"), **sampler_settings)
     assert str(sampler.orchestrator.device) == device
+    assert sampler.orchestrator.execution.cuda_graphs is (
+        backend == "inductor" and mode in ("reduce-overhead", "max-autotune"))
     batch = sampler.generate(8)
     sampler.feedback(Feedback(1 + batch.xs_continuous.sum(1) + batch.xs_discrete.sum(1)))
     first = sampler.generate(2)

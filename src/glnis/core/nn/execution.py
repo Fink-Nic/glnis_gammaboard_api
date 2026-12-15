@@ -21,8 +21,8 @@ class SamplerExecution(BuildFromKind):
 @dataclass
 class TorchCompileConfig(Config):
     backend: str = "inductor"
-    sample: dict | bool = False
-    prob: dict | bool = False
+    sample: dict | bool = field(default_factory=dict)
+    prob: dict | bool = field(default_factory=dict)
 
     def __post_init__(self):
         if not isinstance(self.backend, str) or not self.backend:
@@ -33,6 +33,9 @@ class TorchCompileConfig(Config):
                 raise ValueError(f"execution.{name} must be a table or boolean")
             if options is not False:
                 options = {} if options is True else deepcopy(options)
+                if (options.get("mode") not in (None, "default")
+                        and options.get("backend", self.backend) != "inductor"):
+                    raise ValueError(f"execution.{name}.mode requires the inductor backend")
                 options["options"] = {"fallback_random": True, **options.get("options", {})}
                 setattr(self, name, {"fullgraph": True, "dynamic": dynamic, **options})
 
@@ -49,13 +52,18 @@ class TorchCompileExecution(SamplerExecution):
             if options is False:
                 continue
             options = {"backend": self.cfg.backend, **options}
+            mode = options.pop("mode", None)
             if options["backend"] == "inductor":
                 # Preserve the arithmetic used by our compilation benchmarks
                 # across Triton's default change, while honoring user overrides.
                 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-            options.pop("mode", None) # Need to update pytorch to support both mode and options
+                if mode not in (None, "default"):
+                    # torch.compile rejects mode together with options, which
+                    # always carry fallback_random. Expand the mode as Inductor
+                    # does; explicit options take precedence over its defaults.
+                    from torch._inductor import list_mode_options
+                    options["options"] = {**list_mode_options(mode, options.get("dynamic")),
+                                          **options["options"]}
             setattr(self, name, torch.compile(getattr(module, name), **options))
-            self.cuda_graphs |= options["backend"] == "inductor" and (
-                options.get("mode") in ("reduce-overhead", "max-autotune")
-                or (options.get("options") or {}).get("triton.cudagraphs", False)
-            )
+            self.cuda_graphs |= options["backend"] == "inductor" and bool(
+                options["options"].get("triton.cudagraphs", False))

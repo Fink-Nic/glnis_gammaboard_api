@@ -58,7 +58,13 @@ device moves, optimizer state, and serialization.
 
 Method tables accept `torch.compile` keyword arguments, including `mode`,
 `fullgraph`, `dynamic`, and `options`. Their backend inherits the outer setting
-unless overridden in the method table. Compilation is lazy, with no constructor
+unless overridden in the method table. `options` include `fallback_random=true`
+unless overridden, so Inductor draws random numbers as eager PyTorch does.
+`torch.compile` refuses `mode` together with `options`, so a non-default Inductor
+`mode` is expanded into its option table with `torch._inductor.list_mode_options`.
+Explicit `options` take precedence: `mode="max-autotune"` with
+`options={"triton.cudagraphs"=false}` tunes kernels without CUDA graphs. A
+non-default `mode` requires the `inductor` backend. Compilation is lazy, with no constructor
 warmup, and errors propagate rather than silently falling back. If explicitly
 using `fullgraph=false`, PyTorch may split execution at graph breaks.
 
