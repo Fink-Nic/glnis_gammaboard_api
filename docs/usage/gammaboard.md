@@ -101,6 +101,11 @@ The templates live under [templates/runs/gammaboard_nis](../../examples/template
 - Process-specific cards/campaigns under [epem_a_ttxh](../../examples/templates/runs/gammaboard_nis/epem_a_ttxh/),
   [epem_a_ttx](../../examples/templates/runs/gammaboard_nis/epem_a_ttx/), and
   [gg_hhh](../../examples/templates/runs/gammaboard_nis/gg_hhh/).
+- NLO smooth-reference angular moments with GammaLoop's native channels, training on an
+  observable component through a defensive mixture: [epem_z_bbx](../../examples/templates/runs/gammaboard_nis/epem_z_bbx/)
+  and [epem_az_ttx](../../examples/templates/runs/gammaboard_nis/epem_az_ttx/), with optional
+  [diagnostic tasks](../../examples/templates/tasks/gammaboard_nis/smooth_moments_diagnostics.toml).
+  Their headers list the runtime settings the state must be prepared with.
 
 Treat graph indices, targets, budgets and runtime paths as example settings.
 Match them to the state actually generated; titles and historical graph labels

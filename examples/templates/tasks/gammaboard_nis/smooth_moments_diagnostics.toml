@@ -1,0 +1,31 @@
+# Optional diagnostics for the NLO smooth-moments runs in
+# templates/runs/gammaboard_nis/{epem_z_bbx,epem_az_ttx}. Append them to a run with
+# `gb run task append RUN FILE` once its "sample" stage has a saved proposal.
+#
+# Both lines cross the x-space cube of one supergraph: two loops give six continuous
+# coordinates, and `discrete` is the graph index (the sampled discrete axes of the run).
+
+replacements = { graph = 0, line_points = 1025 }
+
+# The integrand and its observable components along the line.
+[[task_queue]]
+name = "x-line"
+kind = "plot_line"
+display = "components"
+accumulator = { components = ["real", "M0", "M1", "M2", "residual_afb"] }
+[task_queue.geometry]
+offset = [0.05, 0.5, 0.5, 0.5, 0.5, 0.5]
+direction = [0.9, 0.0, 0.0, 0.0, 0.0, 0.0]
+linspace = { start = 0.0, stop = 1.0, count = "$(line_points:1025)" }
+discrete = ["$(graph:0)"]
+
+# The trained proposal density along the same line.
+[[task_queue]]
+name = "pdf-line"
+kind = "pdf_adaptation_plot_line"
+sampler = { from_name = "sample" }
+[task_queue.geometry]
+offset = [0.05, 0.5, 0.5, 0.5, 0.5, 0.5]
+direction = [0.9, 0.0, 0.0, 0.0, 0.0, 0.0]
+linspace = { start = 0.0, stop = 1.0, count = "$(line_points:1025)" }
+discrete = ["$(graph:0)"]
