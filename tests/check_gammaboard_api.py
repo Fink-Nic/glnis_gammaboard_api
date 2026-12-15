@@ -7,26 +7,31 @@ From the repository root:
     .venv/bin/python tests/check_gammaboard_api.py --mode process --time-limit 600
 
 Default hybrid mode checks the real worker executable once, then reuses the
-reference suite against fresh native GammaBoardSampler objects through the SDK's
+reference suite against fresh native GammaBoardProcessSampler objects through the SDK's
 normal callback dispatcher. Native mode omits the executable probe; process mode
 keeps separate processes for every reference scenario. Native checks preserve
 JSON/binary serialization, but do not prove process isolation or enforce per-call
-RPC timeouts. Every scenario still constructs a separate sampler; no model state
-is cached or shared. Imports are reused, and caller PyTorch RNG states restored.
+RPC timeouts. Every worker still constructs a separate sampler; a simulated crash
+drops it without further callbacks. Imports are reused, and caller PyTorch RNG
+states restored.
 
 The reference check_sampler.py and check_common.py are loaded from --gammaboard
-(default ../gammaboard). Its checks and pass/fail reporting are reused. Raw
-feedback replaces the reference's weighted toy feedback. Stage handoff receives
-top-level load_path and a separate save_path, acknowledges its prepared snapshot,
-then checks recovery and source preservation. Recovery-without-notice checks
-still omit acknowledgement and retain any resulting failure.
+(default ../gammaboard). Its checks, pass/fail reporting and weighted toy feedback
+(values multiplied by the returned sample weights, as GammaBoard sends them) are
+reused unchanged: one fresh source per profile, then restored checkpoints.
+Recovery-without-notice checks still omit acknowledgement and retain any
+resulting failure.
 
-Training and frozen sign-stratified inference profiles run by default. Extra
-domains and statistics are enabled. All checkpoint paths are disposable and
-cleaned up; no server/database is used. Upstream options such as --init-args,
---domain, --feedback, --timeout, --rtol and --atol are forwarded. --command controls
-the actual process probe/full-process checks; native checks always use this
-installation's GammaBoardSampler. Exit codes: 0 success, 1 failures, 2 setup or
+Training and frozen sign-stratified inference profiles run by default, with
+numerical replay on a stratified domain, so feedback carries GammaBoard's stratum
+labels. The training profile's reference stage check hands its proposal to a
+frozen inference stage; the inference profile starts from the initial proposal.
+A final row per profile reports whether any draw had nonuniform weights 1/q.
+All checkpoint paths are disposable and cleaned up; no server/database is used.
+Upstream options such as --init-args, --stage-init-args, --domain, --feedback,
+--timeout, --rtol and --atol are forwarded after these defaults, so they take
+precedence. --command controls the actual process probe/full-process checks; native checks always use this
+installation's GammaBoardProcessSampler. Exit codes: 0 success, 1 failures, 2 setup or
 inconclusive required checks, 130 interrupted. Optional skips remain explicit.
 """
 
@@ -34,8 +39,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import chdir, nullcontext
-from copy import deepcopy
-import hashlib
+from copy import copy, deepcopy
 import importlib.util
 import json
 import math
@@ -45,8 +49,6 @@ import subprocess
 import sys
 import tempfile
 import time
-
-import numpy as np
 
 
 DEFAULT_ARGS = {
@@ -61,6 +63,11 @@ DEFAULT_ARGS = {
         "scheduler": False, "execution": {"kind": "eager"},
     },
 }
+# Two strata and a further discrete axis: feedback carries stratum labels, and
+# inference can require complete stratum masses.
+DOMAIN = {"rectangular": {"discrete_cardinalities": [2, 3], "continuous_dims": 2, "strata_dims": 1}}
+# Hand the trained proposal to frozen inference; restart a frozen source as is.
+STAGE_ARGS = {"training": {"orchestrator": {"training_steps": 0}}, "inference": {}}
 
 
 def load_checker(directory: Path):
@@ -96,17 +103,24 @@ def merge(base, overrides):
     return result
 
 
-def raw_feedback_factory(reference):
-    def feedback_request(domain, batch, kind):
-        from gammaboard_process import SampleBatch
+def weight_spread(checker):
+    """Record the largest max/min ratio of positive weights per draw kind.
 
-        # The reference helper multiplies its toy values by sampling weights.
-        # This sampler's feedback contract requires raw evaluator values. Keep
-        # all reference masking/sign/zero fixtures, using unit weights there.
-        raw = SampleBatch(batch.xs_discrete, batch.xs_continuous,
-                          np.ones(len(batch.weights)), None)
-        return reference(domain, raw, kind)
-    return feedback_request
+    Weighted feedback only differs from a constant multiple of raw feedback
+    when the proposal density q varies within a draw.
+    """
+    decode, spread = checker.decode_draw, {}
+
+    def decode_draw(domain, limit, result, binary):
+        batch = decode(domain, limit, result, binary)
+        weights = [] if batch is None else batch.weights[batch.weights > 0]
+        if len(weights):
+            kind = "inference" if result.get("training_remaining") is None else "training"
+            spread[kind] = max(spread.get(kind, 1.0), float(weights.max() / weights.min()))
+        return batch
+
+    checker.decode_draw = decode_draw
+    return spread
 
 
 def native_worker_factory(checker):
@@ -114,11 +128,11 @@ def native_worker_factory(checker):
     import torch
     from gammaboard_process.protocol import PROTOCOL
     from gammaboard_process.runners import _SamplerWorker
-    from gammaboard_sampler import GammaBoardSampler
+    from gammaboard_sampler import GammaBoardProcessSampler
 
     class Dispatch(_SamplerWorker):
         def __init__(self):
-            self.target = GammaBoardSampler
+            self.target = GammaBoardProcessSampler
             self.sampler = self.codec = None
             self.sampler_args = {}
             self.evaluator_metadata = {}
@@ -140,7 +154,9 @@ def native_worker_factory(checker):
                 })
                 if binary or self.initialized.get("ok") is not True:
                     raise checker.CheckError("native initialization must return ok=true")
-                self.hooks = {"checkpoint_committed": True}
+                # As for executable workers, optional callbacks are probed
+                # through the protocol rather than by inspecting overrides.
+                self.hooks = {"checkpoint_committed": self.initialized.get("checkpoint_committed") is True}
             except BaseException:
                 self.close()
                 raise
@@ -165,6 +181,9 @@ def native_worker_factory(checker):
             if self.cuda_rng is not None:
                 torch.cuda.set_rng_state_all(self.cuda_rng)
 
+        # A lost commit notice: release the sampler without any further callback.
+        crash = close
+
         def __enter__(self):
             return self
 
@@ -174,74 +193,31 @@ def native_worker_factory(checker):
     return NativeWorker
 
 
-def suite_factory(checker):
-    class Suite(checker.Suite):
-        def stage(self, *, constructor=False):
-            self.optional("from_stage")
-            from gammaboard_process.batch_codec import BatchCodec
-
-            with self.worker() as worker:
-                trajectory = checker.drive(worker, self.domain, self.options)
-                source = worker.snapshot()
-                worker.acknowledge(source)
-                source_path = Path(source["orchestrator_snapshot"]["destination"])
-                source_digest = hashlib.sha256(source_path.read_bytes()).digest()
-                event = next(event for event in trajectory.events
-                             if event.method == "generate" and event.response.get("kind") == "batch")
-                batch = checker.decode_draw(self.domain, event.params["max_samples"], event.response, event.output)
-                query = BatchCodec(self.domain).encode(batch, len(batch.weights))
-                query.pop("weights")
-                query["nr_samples"] = len(batch.weights)
-                expected_pdf = checker.probability_values(*worker.call("pdf", query), len(batch.weights), mass=False)
-                source_continuation = checker.drive(worker, self.domain, self.options, allow_empty=True)
-            destination = merge(self.options.init_args, self.options.stage_init_args)
-            destination["load_path"] = str(source_path)
-            print("Stage init_args:", json.dumps(destination, sort_keys=True), flush=True)
-            initialization = {"kind": "fresh"} if constructor else {
-                "kind": "from_stage", "source_state": source,
-                "source_args": self.options.init_args,
-            }
-            with self.worker(args=destination, initialization=initialization) as target:
-                actual_pdf = checker.probability_values(*target.call("pdf", query), len(batch.weights), mass=False)
-                for expected, actual in zip(expected_pdf, actual_pdf):
-                    if expected is not None and (actual is None or not np.isclose(
-                            actual, expected, rtol=max(self.options.rtol, 1e-10), atol=max(self.options.atol, 1e-12))):
-                        raise checker.CheckError("stage did not preserve the source proposal PDF")
-                state = target.snapshot()
-                # This sampler publishes its stage proposal on acknowledgement;
-                # test unacknowledged recovery in the dedicated reference cases.
-                target.acknowledge(state)
-                continuation = checker.drive(target, self.domain, self.options)
-            with self.restore(state, args=destination) as restored:
-                checker.replay(restored, self.domain, self.options, continuation)
-            if hashlib.sha256(source_path.read_bytes()).digest() != source_digest:
-                raise checker.CheckError("stage modified the source artifact")
-            with self.restore(source) as original:
-                checker.replay(original, self.domain, self.options, source_continuation)
-            return ("constructor" if constructor else "from_stage") + ": top-level load_path handoff/restoration passed; source artifact and continuation preserved"
-
-        def run(self):
-            super().run()
-            self.report.check("Proposal-only load_path handoff", "required", lambda: self.stage(constructor=True))
-
-    return Suite
-
-
-def run(checker, options, profile, root, report):
+def run(checker, options, profile, root, report, spread):
     report.profile = profile
-    report.options = options
-    report.directory = root / profile
-    report.defaults = merge(DEFAULT_ARGS, options.init_args)
+    directory = root / profile
+    directory.mkdir()
+    # As in the reference, one source is restored throughout; only the output
+    # paths are replaced, by disposable source and stage artifacts.
+    options.init_args = merge(DEFAULT_ARGS, options.init_args)
     if profile == "inference":
-        report.defaults["orchestrator"]["training_steps"] = 0
-    report.stage_defaults = deepcopy(options.stage_init_args)
-    report.worker_cwd = options.cwd
+        options.init_args["orchestrator"]["training_steps"] = 0
+    options.init_args["save_path"] = str(directory / "sampler.pt")
+    options.stage_init_args = merge(options.stage_init_args, {"save_path": str(directory / "stage.pt")})
+    options.cwd = options.cwd or str(directory)
     print(f"\nProfile: {profile}")
     print("Command:", json.dumps(options.command))
     print("Domain:", json.dumps(options.domain.to_dict(), sort_keys=True))
-    print("Constructor settings (save paths replaced per check):", json.dumps(report.defaults, sort_keys=True))
-    print("Feedback: raw evaluator values; replay tolerances:", options.rtol, options.atol, flush=True)
+    print("Constructor settings:", json.dumps(options.init_args, sort_keys=True))
+    print("Stage settings:", json.dumps(options.stage_init_args, sort_keys=True))
+    print(f"Feedback: weighted reference {options.feedback} values; numerical replay "
+          f"{'enabled' if options.compare_replay else 'disabled'} (rtol={options.rtol}, atol={options.atol})", flush=True)
+    spread.clear()
     checker.Suite(options, report).run()
+    ratios = ", ".join(f"{kind} draws {ratio:.6g}" for kind, ratio in sorted(spread.items()))
+    report.add("Nonuniform proposal weights", "conditional",
+               "PASS" if any(ratio > 1 + 1e-6 for ratio in spread.values()) else "INCONCLUSIVE",
+               f"largest per-draw max/min weight ratio: {ratios or 'no draws'}")
 
 
 def main(argv=None):
@@ -264,7 +240,6 @@ def main(argv=None):
         print(f"SETUP ERROR: {exc}\nSummary: no checks were run.", file=sys.stderr)
         return 2
 
-    checker.feedback_request = raw_feedback_factory(checker.feedback_request)
     checker.NOTICE = (
         "No GammaBoard server or database is used. Each check uses disposable "
         "sampler/stage output paths; all test artifacts are removed on exit. "
@@ -294,24 +269,12 @@ def main(argv=None):
 
     checker.Worker = Worker
     process_worker = Worker
-    checker.Suite = suite_factory(checker)
+    spread = weight_spread(checker)
 
     class Report(checker.Report):
-        def check(self, name, importance, fn):
-            # A fresh source artifact for every reference scenario prevents an
-            # earlier scenario's committed file from affecting a later test.
-            directory = self.directory / f"{len(self.results):03d}"
-            directory.mkdir(parents=True)
-            self.options.init_args = merge(self.defaults, {"save_path": str(directory / "sampler.pt")})
-            self.options.stage_init_args = merge(self.stage_defaults, {"save_path": str(directory / "stage.pt")})
-            self.options.cwd = self.worker_cwd or str(directory)
-            return super().check(name, importance, fn)
-
         def add(self, name, importance, status, detail):
             if args.mode != "process" and self.profile != "process":
-                detail = str(detail).replace("across a fresh process", "with a new native instance")
-                detail = detail.replace("clean shutdown", "native instance released")
-                detail = detail.replace("process sampler initialized via public protocol", "native sampler initialized via SDK dispatcher")
+                detail = str(detail).replace("clean shutdown", "native instance released")
             super().add(f"{self.profile}: {name}", importance, status, detail)
 
     report = Report()
@@ -320,10 +283,10 @@ def main(argv=None):
     prepared = []
     for profile in profiles:
         defaults = ["--command", json.dumps([sys.executable, "-u", "-m", "run_sampler"]),
-                    "--extra-domains", "--statistics", "--max-calls", "128",
-                    "--time-limit", "600"]
+                    "--domain", json.dumps(DOMAIN), "--stage-init-args", json.dumps(STAGE_ARGS[profile]),
+                    "--compare-replay", "--max-calls", "128", "--time-limit", "600"]
         if profile == "inference":
-            defaults += ["--require-stratified", "--max-samples", "1024"]
+            defaults.append("--require-stratified")
         prepared.append((profile, checker.parse_args(defaults + checker_args)))
     # One overall deadline covers both profiles, rather than resetting the
     # user's time budget between suites.
@@ -345,17 +308,18 @@ def main(argv=None):
                 probe_directory.mkdir()
 
                 def entrypoint():
-                    options.cwd = options.cwd or str(probe_directory)
+                    probe = copy(options)
+                    probe.cwd = options.cwd or str(probe_directory)
+                    probe.max_samples = 16
                     settings = merge(DEFAULT_ARGS, options.init_args)
                     settings.update(save_path=str(probe_directory / "sampler.pt"), load_path=None)
-                    with process_worker(options, settings, options.domain, {"kind": "fresh"}) as worker:
-                        trajectory = checker.drive(worker, options.domain, options, max_samples=16)
+                    with process_worker(probe, settings, options.domain, {"kind": "fresh"}) as worker:
+                        trajectory = checker.drive(worker, options.domain, probe)
                         state = worker.snapshot()
                         worker.acknowledge(state)
                     return f"{trajectory.samples} valid samples; feedback, snapshot/commit and clean shutdown"
 
-                checker.Report.check(report, "Real worker entry point", "required", entrypoint)
-                options.cwd = None if options.cwd == str(probe_directory) else options.cwd
+                report.check("Real worker entry point", "required", entrypoint)
             elif args.mode == "native":
                 report.profile = "process"
                 report.add("Real worker entry point", "optional", "SKIP", "--mode native requested")
@@ -369,7 +333,7 @@ def main(argv=None):
                 print(f"Native runtime imported once in {native_import_seconds:.2f}s. "
                       "Native suites test callback state/serialization; only the entrypoint probe tests process shutdown.", flush=True)
             for profile, options in prepared:
-                run(checker, options, profile, Path(directory), report)
+                run(checker, options, profile, Path(directory), report, spread)
         except KeyboardInterrupt:
             interrupted = True
             report.add("Interrupted", "required", "INCONCLUSIVE", "sampler processes stopped")

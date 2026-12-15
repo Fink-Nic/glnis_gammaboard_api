@@ -5,6 +5,7 @@ import json
 import numpy as np
 import pytest
 import torch
+from torch._dynamo.utils import counters
 
 from gammaboard_process import Feedback, RectangularDomain
 from gammaboard_sampler import GammaBoardSampler
@@ -24,7 +25,12 @@ def test_interrupted_checkpoint_resumes_exactly(tmp_path, sampler_settings, grap
     # Keep the resumed optimization unfinished to compare live Adam state.
     sampler_settings["orchestrator"]["training_steps"] = 3
     if compiled:
-        sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile", "backend": "eager"}
+        # Capture both methods, including the defensive mixture's uniform floor;
+        # fullgraph=True raises on any graph break instead of falling back.
+        sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile", "backend": "eager",
+                                                         "sample": True, "prob": True}
+        sampler_settings["module"]["uniform_fraction"] = .25
+        graphs = counters["stats"]["unique_graphs"]
     if mapped:
         sampler_settings.update(mapping={"layer_cfgs": [{"kind": "ose"}]}, graph_properties=graph_settings)
     sampler = GammaBoardSampler(domain=RectangularDomain((1, 2), 3), save_path=str(tmp_path / "sampler.pt"), **sampler_settings)
@@ -60,6 +66,13 @@ def test_interrupted_checkpoint_resumes_exactly(tmp_path, sampler_settings, grap
             torch.testing.assert_close(restored.orchestrator.optimizer.state_dict()["state"][index][name], expected_value, rtol=0, atol=0)
     assert restored.pending_mapping_weights == []
     assert restored.orchestrator.training_status.step == 2
+    if compiled:
+        assert restored.orchestrator.module.cfg.uniform_fraction == .25
+        # Sampling and training probabilities ran as captured graphs, which the
+        # restored module may reuse; its execution is rebuilt from the snapshot.
+        assert counters["stats"]["unique_graphs"] >= graphs + 2
+        for name in ("sample", "prob"):
+            assert getattr(restored.orchestrator.execution, name) != getattr(restored.orchestrator.module, name)
 
 
 def test_restore_runtime_overrides_read_original_checkpoint(tmp_path, sampler_settings):

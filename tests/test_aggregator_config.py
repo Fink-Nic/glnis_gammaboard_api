@@ -56,7 +56,7 @@ def test_module_configuration_has_one_adapter_route(sampler_settings):
     pytest.param({"kind": "eager"}, id="eager"),
     pytest.param({"kind": "torch_compile", "backend": "eager",
                   "sample": {"dynamic": True}, "prob": {"dynamic": False}}, id="both-compiled"),
-    pytest.param({"kind": "torch_compile", "backend": "eager", "sample": False}, id="prob-compiled"),
+    pytest.param({"kind": "torch_compile", "backend": "eager", "sample": False, "prob": True}, id="prob-compiled"),
 ])
 def test_component_tables_reach_public_sampler_without_mutating_inputs(sampler_settings, execution):
     # Exercise our configuration boundary, without reproducing GammaBoard's
@@ -71,6 +71,9 @@ def test_component_tables_reach_public_sampler_without_mutating_inputs(sampler_s
     assert sampler_settings == original
     settings = sampler.orchestrator.cfg
     assert settings.execution == execution
+    for name in ("sample", "prob"):
+        eager = getattr(sampler.orchestrator.execution, name) == getattr(sampler.orchestrator.module, name)
+        assert eager == (execution.get(name, False) is False), name
     assert settings.scheduler is None
     assert settings.gpu_id == 2
     assert settings.loss == original["orchestrator"]["loss"]

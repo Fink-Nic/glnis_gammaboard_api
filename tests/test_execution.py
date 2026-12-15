@@ -29,7 +29,7 @@ def test_lazy_execution_keeps_compiler_state_outside_snapshots(tmp_path, sampler
 
     monkeypatch.setattr(torch, "compile", compile_method)
     sampler_settings["orchestrator"].update(training_steps=1, max_batch_size=8,
-                                            execution={"kind": "torch_compile"})
+                                            execution={"kind": "torch_compile", "sample": True, "prob": True})
     original = deepcopy(sampler_settings)
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), save_path=str(tmp_path / "sampler.pt"), **sampler_settings)
     assert sampler_settings == original
@@ -70,16 +70,94 @@ def test_lazy_execution_keeps_compiler_state_outside_snapshots(tmp_path, sampler
 def test_execution_can_compile_selected_method(sampler_settings, monkeypatch, disabled):
     compiled = []
     monkeypatch.setattr(torch, "compile", lambda method, **kwargs: compiled.append(method.__name__) or method)
-    sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile", disabled: False}
+    sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile", "sample": True, "prob": True,
+                                                     disabled: False}
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), **sampler_settings)
     assert compiled == [name for name in ("sample", "prob") if name != disabled]
     assert getattr(sampler.orchestrator.execution, disabled) == getattr(sampler.orchestrator.module, disabled)
 
 
-@pytest.mark.parametrize("options", [{"backend": ""}, {"sample": None}, {"prob": []}])
+def test_compiling_is_opt_in_per_method(sampler_settings, monkeypatch):
+    def compile_method(method, **options):
+        raise AssertionError(f"{method.__name__} was compiled without opting in")
+
+    monkeypatch.setattr(torch, "compile", compile_method)
+    config = TorchCompileConfig.from_kwargs()
+    assert (config.backend, config.sample, config.prob) == ("inductor", False, False)
+    sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile"}
+    sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), **sampler_settings)
+    execution, module = sampler.orchestrator.execution, sampler.orchestrator.module
+    assert type(execution).KIND == "torch_compile"
+    assert (execution.sample, execution.prob, execution.cuda_graphs) == (module.sample, module.prob, False)
+    # An enabled method receives the documented defaults and random-number fallback.
+    config = TorchCompileConfig.from_kwargs(sample=True, prob={"dynamic": True})
+    assert config.sample == {"fullgraph": True, "dynamic": True, "options": {"fallback_random": True}}
+    assert config.prob == {"fullgraph": True, "dynamic": True, "options": {"fallback_random": True}}
+
+
+@pytest.mark.parametrize("options", [{"backend": ""}, {"sample": None}, {"prob": []},
+                                     {"backend": "eager", "sample": {"mode": "reduce-overhead"}},
+                                     {"prob": {"backend": "eager", "mode": "max-autotune"}},
+                                     {"sample": {"mode": "fastest"}}])
 def test_invalid_compile_configuration(options):
     with pytest.raises(ValueError, match="execution"):
         TorchCompileConfig.from_kwargs(**options)
+
+
+@pytest.mark.parametrize("mode", ["default", "reduce-overhead", "max-autotune"])
+def test_inductor_mode_resolves_to_its_preset_options(sampler_settings, monkeypatch, mode):
+    from types import SimpleNamespace
+
+    from torch._inductor import list_mode_options
+
+    calls = []
+    monkeypatch.setattr(torch, "compile", lambda method, **options: calls.append((method, options)) or method)
+    preset = list_mode_options(mode, False)
+    assert preset.get("triton.cudagraphs", False) == (mode != "default")
+    sampler_settings["orchestrator"]["execution"] = {"kind": "torch_compile", "sample": {"dynamic": False, "mode": mode}}
+    original = deepcopy(sampler_settings)
+    sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), **sampler_settings)
+    assert sampler_settings == original
+    execution, module = sampler.orchestrator.execution, sampler.orchestrator.module
+    # torch.compile rejects mode together with options, so it receives the preset as options.
+    assert calls == [(module.sample, {"backend": "inductor", "fullgraph": True, "dynamic": False,
+                                      "options": {**preset, "fallback_random": True}})]
+    assert execution.prob == module.prob
+    assert execution.cuda_graphs == (mode != "default")
+    # Explicit options, including the random-number fallback, take precedence over the preset.
+    explicit = {"triton.cudagraphs": False, "fallback_random": False}
+    module = SimpleNamespace(sample=object(), prob=object())
+    execution = SamplerExecution.from_kwargs(module=module, kind="torch_compile", prob={"mode": mode, "options": explicit})
+    assert calls[1:] == [(module.prob, {"backend": "inductor", "fullgraph": True, "dynamic": False,
+                                        "options": {**preset, **explicit}})]
+    assert execution.sample is module.sample and not execution.cuda_graphs
+
+
+def test_mode_follows_the_effective_backend(monkeypatch):
+    from types import SimpleNamespace
+
+    from torch._inductor import list_mode_options
+
+    # "default" adds no preset, as in torch.compile, so every backend accepts it.
+    config = TorchCompileConfig.from_kwargs(backend="eager", sample={"mode": "default"},
+                                            prob={"backend": "inductor", "mode": "reduce-overhead"})
+    assert config.sample == {"fullgraph": True, "dynamic": True, "options": {"fallback_random": True}}
+    assert config.prob["options"] == {**list_mode_options("reduce-overhead", False), "fallback_random": True}
+    assert config.prob["options"]["triton.cudagraphs"] is True
+    # Real lazy Inductor wrappers validate the merged options without compiling. Keep
+    # the environment variables that Inductor sets for CUDA graphs local to this test.
+    for key in ("TRITON_DEFAULT_FP_FUSION", "DISABLE_CUPTI_LAZY_REINIT", "TEARDOWN_CUPTI"):
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    module = SimpleNamespace(sample=lambda: None, prob=lambda: None)
+    execution = SamplerExecution.from_kwargs(module=module, kind="torch_compile",
+                                             sample={"dynamic": False, "mode": "reduce-overhead"},
+                                             prob={"mode": "max-autotune-no-cudagraphs"})
+    assert execution.cuda_graphs
+    assert execution.sample is not module.sample and execution.prob is not module.prob
+    with pytest.raises(RuntimeError, match="Unexpected optimization option"):
+        SamplerExecution.from_kwargs(module=module, kind="torch_compile",
+                                     sample={"mode": "reduce-overhead", "options": {"triton.cudagraph": True}})
 
 
 @pytest.mark.parametrize("override", [None, "0", "1"])
@@ -93,7 +171,7 @@ def test_compiler_sets_an_explicit_fusion_default_and_honors_overrides(monkeypat
     monkeypatch.setattr(torch, "compile", lambda method, **kwargs: method)
     before = dict(os.environ)
     module = SimpleNamespace(sample=lambda: None, prob=lambda: None)
-    SamplerExecution.from_kwargs(module=module, kind="torch_compile")
+    SamplerExecution.from_kwargs(module=module, kind="torch_compile", sample=True, prob=True)
     assert os.environ["TRITON_DEFAULT_FP_FUSION"] == (override or "1")
     assert {key: value for key, value in os.environ.items() if key != "TRITON_DEFAULT_FP_FUSION"} == {
         key: value for key, value in before.items() if key != "TRITON_DEFAULT_FP_FUSION"}
@@ -114,6 +192,8 @@ def test_compiled_checkpoint_in_fresh_process(tmp_path, sampler_settings):
                                                 "backend": backend, "sample": options, "prob": options})
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), save_path=str(tmp_path / "checkpoint.pt"), **sampler_settings)
     assert str(sampler.orchestrator.device) == device
+    assert sampler.orchestrator.execution.cuda_graphs == (
+        backend == "inductor" and mode in ("reduce-overhead", "max-autotune"))
     batch = sampler.generate(8)
     sampler.feedback(Feedback(1 + batch.xs_continuous.sum(1) + batch.xs_discrete.sum(1)))
     first = sampler.generate(2)
