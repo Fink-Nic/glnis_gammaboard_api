@@ -5,12 +5,13 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from itertools import product
-from typing import Any, Self, Callable
+from typing import Any, ClassVar, Self, Callable
 
 import numpy as np
 from numpy.typing import NDArray
 
-from gammaboard_process import Domain, Feedback, GenerationStatus, SampleBatch, Sampler, RectangularDomain
+from gammaboard_process import (DiscreteAxisRole, Domain, Feedback, GenerationStatus, RectangularDomain, SampleBatch,
+                                Sampler)
 from glnis.core.nn.orchestrator import Orchestrator
 from glnis.utils.types import Config
 
@@ -39,6 +40,22 @@ def parse_gammaloop_metadata(evaluator_metadata):
     if not evaluator_metadata or evaluator_metadata.get("kind") != "gammaloop":
         return None
     return GammaLoopEvaluatorMetadata.from_dict(evaluator_metadata)
+
+
+def _strata_dims(domain: Domain) -> int:
+    """Number of leading stratum axes of a validated domain, which all its branches must share.
+
+    Stratum axes are left-bound: an integrand axis ends them, whatever it contains.
+    """
+    if isinstance(domain, RectangularDomain):
+        return domain.strata_dims
+    if domain.axis_role != DiscreteAxisRole.STRATUM:
+        return 0
+    depths = {_strata_dims(branch.domain) for branch in domain.branches}
+    if len(depths) > 1:
+        raise ValueError("a rectangular sampler requires the same number of stratum axes in every branch; "
+                         f"branches of one stratum axis declare {sorted(depths)} further stratum axes")
+    return 1 + depths.pop()
 
 
 def _merge_config(base: dict, overrides: dict) -> dict:
@@ -84,6 +101,7 @@ class GammaBoardSamplerSnapshot:
     orchestrator_snapshot: dict[str, Any]
     pending_mapping_weights: list[float]
     domain: dict[str, Any]
+    weighted_feedback: bool
 
     def __post_init__(self):
         if not isinstance(self.config, dict) or not self.config:
@@ -98,6 +116,14 @@ class GammaBoardSamplerSnapshot:
 
 
 class GammaBoardSampler(Sampler):
+    """Public adapter whose feedback contains raw evaluator values.
+
+    The local runner and direct callers use this class. Its final training
+    snapshot also hands the run to inference. GammaBoard workers use
+    :class:`GammaBoardProcessSampler`, whose feedback already includes outer weights.
+    """
+
+    WEIGHTED_FEEDBACK: ClassVar[bool] = False
 
     def __init__(self, *, domain: Domain, save_path: str | None = None, load_path: str | None = None,
                  evaluator_metadata: dict | None = None, module: dict | None = None,
@@ -109,6 +135,7 @@ class GammaBoardSampler(Sampler):
         domain.validate()
         self.domain = domain
         self.discrete_cardinalities, self.continuous_dims = domain.require_rectangular_shape()
+        strata_dims = _strata_dims(domain)
         self.cfg = deepcopy(cfg) if cfg is not None else GammaBoardSamplerConfig(
             save_path=save_path, load_path=load_path, module=module, orchestrator=orchestrator, parser=parser,
             mapping=mapping, graph_properties=graph_properties, evaluator_metadata=evaluator_metadata)
@@ -133,7 +160,7 @@ class GammaBoardSampler(Sampler):
         self.orchestrator_domain = RectangularDomain(
             discrete_cardinalities=tuple(int(self._all_discrete_cardinalities[i]) for i in self._sampled_discrete_indices),
             continuous_dims=self.continuous_dims,
-            strata_dims=int(sum(i < getattr(domain, "strata_dims", 0) for i in self._sampled_discrete_indices)))
+            strata_dims=int(sum(i < strata_dims for i in self._sampled_discrete_indices)))
         orchestrator_kwargs: dict[str, Any] = deepcopy(self.cfg.orchestrator or {})
         orchestrator_kind = orchestrator_kwargs.pop("kind", Orchestrator.DEFAULT_KIND)
         orchestrator_kwargs.update(module_kwargs=self.cfg.module, save_path=self.cfg.save_path, load_path=self.cfg.load_path,)
@@ -145,6 +172,8 @@ class GammaBoardSampler(Sampler):
                 raise ValueError("checkpoint public domain does not match requested domain")
             if orchestrator_kind != snapshot.orchestrator_snapshot["kind"]:
                 raise ValueError("cannot change orchestrator kind while transferring a checkpoint")
+            if not fresh_training:
+                self._check_pending_feedback(snapshot)
             factory = Orchestrator.from_stage if fresh_training else Orchestrator.from_snapshot
             self.orchestrator: Orchestrator = factory(snapshot=snapshot.orchestrator_snapshot, domain=self.orchestrator_domain, **orchestrator_kwargs) # type: ignore
 
@@ -181,8 +210,10 @@ class GammaBoardSampler(Sampler):
         """Keep the trained proposal and start fresh training/inference state.
 
         Stage settings inherit the source configuration, with init_args taking
-        precedence. Optimizer, scheduler, RNG seed, counters, and pending feedback
-        belong to the new stage. The proposal architecture and mapping stay compatible.
+        precedence. Optimizer, scheduler, counters, and pending feedback belong to
+        the new stage. Only ``init_args`` can set its seed; otherwise the
+        orchestrator chooses draws that continue rather than repeat the source's.
+        The proposal architecture and mapping stay compatible.
         """
         snapshot = GammaBoardSamplerSnapshot.from_dict(source_state)
         saved = GammaBoardSamplerConfig(**snapshot.config)
@@ -195,29 +226,65 @@ class GammaBoardSampler(Sampler):
         for name in ("module", "mapping", "graph_properties", "parser"):
             if getattr(cfg, name) != getattr(saved, name):
                 raise ValueError(f"stage handoff cannot change {name}")
+        # Only an explicit seed belongs to the stage. Without one, the
+        # orchestrator continues rather than restarts the source's draws.
+        if "seed" not in ((init_args or {}).get("orchestrator") or {}):
+            cfg.orchestrator.pop("seed", None)
         return cls(domain=domain, cfg=cfg, snapshot=snapshot, fresh_training=True)
 
     def snapshot(self) -> Any:
+        """Save a checkpoint; completed training then continues in inference.
+
+        The handoff follows a successful write, so a failed final save remains
+        retryable. The returned metadata describes the inference sampler.
+        """
+        snapshot = self._save()
+        if self.orchestrator.training_samples_remaining() is GenerationStatus.FINISHED:
+            self.orchestrator.enter_inference()
+            # The inference metadata shares the binary just prepared.
+            snapshot = self._save()
+        return snapshot
+
+    def _save(self) -> dict[str, Any]:
         self.orchestrator.cfg.save_path = self.cfg.save_path # type: ignore
         return asdict(GammaBoardSamplerSnapshot(
             config=self.cfg.to_dict(),
             orchestrator_snapshot=self.orchestrator.snapshot().to_dict(),
-            pending_mapping_weights=list(self.pending_mapping_weights), domain=self.domain.to_dict()))
+            pending_mapping_weights=list(self.pending_mapping_weights), domain=self.domain.to_dict(),
+            weighted_feedback=self.WEIGHTED_FEEDBACK))
 
     def generate(self, max_samples: int) -> SampleBatch | GenerationStatus:
+        status = self.orchestrator.training_status
+        recorded = status.num_generated, status.produced_batches
         result = self.orchestrator.generate(max_samples)
         if isinstance(result, GenerationStatus):
             return result
-        result.xs_discrete, result.xs_continuous, jac, integration_weight = self._apply_mapping(
-            self._unmask_discrete(result.xs_discrete), result.xs_continuous)
-        if jac is not None:
-            mapping_weight = jac * integration_weight
-            result.weights *= mapping_weight
-            if result.training_remaining is not None:
-                self.pending_mapping_weights.extend(mapping_weight.tolist())
+        try:
+            result.xs_discrete, result.xs_continuous, jac, integration_weight = self._apply_mapping(
+                self._unmask_discrete(result.xs_discrete), result.xs_continuous)
+            if jac is not None:
+                mapping_weight = jac * integration_weight
+                result.weights *= mapping_weight
+                if self.WEIGHTED_FEEDBACK:
+                    # Match the process codec before committing a pending draw.
+                    if not np.isfinite(result.weights).all() or (result.weights <= 0).any():
+                        raise ValueError("sampling weights must be finite and positive")
+                    if not np.isfinite(result.xs_continuous).all():
+                        raise ValueError("continuous inputs must be finite")
+                elif result.training_remaining is not None:
+                    self.pending_mapping_weights.extend(mapping_weight.tolist())
+        except BaseException:
+            # No feedback will arrive for this draw. Keep earlier draws in order.
+            status.num_generated, status.produced_batches = recorded
+            raise
         return result
 
     def feedback(self, feedback: Feedback) -> None:
+        if self.WEIGHTED_FEEDBACK:
+            # Weighted values already include mapping and outer factors; only the
+            # orchestrator's own 1/q is removed, without dividing by any factor.
+            self.orchestrator.feedback(feedback, importance_weighted=True)
+            return
         count = len(feedback.unmasked_values)
         if self.mapping is None:
             self.orchestrator.feedback(feedback)
@@ -230,6 +297,19 @@ class GammaBoardSampler(Sampler):
         mapped = Feedback(feedback.unmasked_values * np.asarray(self.pending_mapping_weights[:count]), feedback.strata)
         self.orchestrator.feedback(mapped)
         del self.pending_mapping_weights[:count]
+
+    def _check_pending_feedback(self, snapshot: GammaBoardSamplerSnapshot) -> None:
+        """Reject pending feedback state this adapter cannot interpret, before restoring."""
+        status = snapshot.orchestrator_snapshot.get("training_status") or {}
+        outstanding = 0 if status.get("inference", False) else (
+            status.get("num_generated", 0) - status.get("num_ingested", 0))
+        if outstanding and snapshot.weighted_feedback != self.WEIGHTED_FEEDBACK:
+            kind = "weighted" if snapshot.weighted_feedback else "raw"
+            raise ValueError(f"checkpoint has {outstanding} draws awaiting {kind} feedback; resume it with "
+                             "the matching adapter or start a new stage")
+        expected = outstanding if self.mapping is not None and not snapshot.weighted_feedback else 0
+        if len(snapshot.pending_mapping_weights) != expected:
+            raise ValueError("checkpoint pending mapping weights do not match its outstanding training draws")
 
     def pdf(self, xs_discrete: NDArray, xs_continuous: NDArray):
         discrete = np.asarray(xs_discrete)
@@ -323,3 +403,22 @@ class GammaBoardSampler(Sampler):
 
     def checkpoint_committed(self, *, snapshot: Any) -> None:
         self.orchestrator.checkpoint_committed(snapshot=snapshot["orchestrator_snapshot"])
+
+
+class GammaBoardProcessSampler(GammaBoardSampler):
+    """GammaBoard worker adapter.
+
+    GammaBoard sends ``W * f``, where ``W`` multiplies this draw's returned weight
+    ``J * r / q`` by any later outer factors ``T``. The training target is
+    ``J * r * T * f``; the orchestrator recovers it by removing its own ``1/q``.
+    """
+
+    WEIGHTED_FEEDBACK = True
+
+    def snapshot(self) -> Any:
+        """Save a checkpoint without changing later draws.
+
+        GammaBoard's ``FINISHED`` is permanent, so completed training stays
+        finished. Inference continues the proposal in a fresh stage.
+        """
+        return self._save()

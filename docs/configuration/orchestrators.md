@@ -11,8 +11,8 @@ configuration. Through `GammaBoardSampler`, set the adapter's `module` argument
 | Option | Type | Default | Meaning / constraint |
 | --- | --- | --- | --- |
 | `kind` | string | `rectangular` | Registered orchestrator implementation |
-| `seed` | nonnegative integer or Python `None` | `42` | Seeds initialization and draws; fresh stages seed a new run |
-| `training_steps` | integer ≥ 0 | `100` | Number of optimization windows; zero starts in inference |
+| `seed` | nonnegative integer or Python `None` | `None` | Seeds initialization and draws; `None` keeps the process's generator state. A fresh stage follows [its own rule](../implementation/checkpoints-and-stages.md#fresh-stages) |
+| `training_steps` | integer ≥ 0 | `0` | Number of optimization windows. Zero starts in inference. |
 | `training_batch_size` | integer > 0 | `1000` | Samples collected before an optimization step |
 | `max_batch_size` | integer > 0 | `100000` | Maximum model forward-pass size; also caps an inference draw |
 | `use_gpu` | boolean | `true` | Use CUDA when available; otherwise use CPU |
@@ -22,6 +22,10 @@ configuration. Through `GammaBoardSampler`, set the adapter's `module` argument
 | `loss` | table | `{kind="kl_divergence"}` | Registered objective |
 | `scheduler` | table, `false`, or Python `None` | `{kind="cosineannealing"}` | Registered learning-rate scheduler; false/None disables it |
 | `execution` | table | `{kind="eager"}` | Runtime sampling/probability execution policy |
+
+PyTorch seeds its CPU generator nondeterministically in each process, so a run
+with `seed=None` is not reproducible. The CPU generator uses only the low 32 bits
+of a seed: seeds that are equal modulo 2^32 give the same CPU draws.
 
 A training draw can exceed `max_batch_size` by combining several forward passes,
 but cannot exceed the ungenerated remainder of its training window. Optimizer
@@ -53,12 +57,22 @@ device moves, optimizer state, and serialization.
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `backend` | nonempty string | `inductor` | PyTorch compiler backend |
-| `sample` | table or boolean | `{fullgraph=true, dynamic=true}` | Compile sampling; `false` keeps it eager, `true` uses defaults |
-| `prob` | table or boolean | `{fullgraph=true, dynamic=false}` | Compile complete-point training probabilities; `false` keeps them eager |
+| `sample` | table or boolean | `false` | Compile sampling; `true` uses `{fullgraph=true, dynamic=true}`, `false` keeps it eager |
+| `prob` | table or boolean | `false` | Compile complete-point training probabilities; `true` uses `{fullgraph=true, dynamic=false}`, `false` keeps them eager |
 
-Method tables accept `torch.compile` keyword arguments, including `mode`,
-`fullgraph`, `dynamic`, and `options`. Their backend inherits the outer setting
-unless overridden in the method table. Compilation is lazy, with no constructor
+Only methods enabled by `sample` or `prob` are compiled; `kind="torch_compile"`
+alone keeps both eager. Method tables accept `torch.compile` keyword arguments,
+including `mode`, `fullgraph`, `dynamic`, and `options`. Their backend inherits
+the outer setting unless overridden in the method table. `options` starts from
+`{fallback_random=true}`; explicit entries override it.
+
+PyTorch rejects `mode` together with `options`. With the Inductor backend, a
+method's `mode` is therefore resolved to Inductor's preset options, as
+`torch.compile` resolves it (`torch._inductor.list_mode_options(mode, dynamic)`
+of the installed PyTorch). The method's `options`, including `fallback_random`,
+take precedence over the preset. Modes unknown to that PyTorch are rejected.
+Other backends accept only `mode="default"`, which adds no options; any other
+mode is rejected instead of being ignored. Compilation is lazy, with no constructor
 warmup, and errors propagate rather than silently falling back. If explicitly
 using `fullgraph=false`, PyTorch may split execution at graph breaks.
 
@@ -74,8 +88,11 @@ dynamic = false
 ```
 
 For fixed sampling batches, `sample={dynamic=false, mode="reduce-overhead"}`
-enables the CUDA-graph experiment. The orchestrator marks execution boundaries
-and copies retained samples/probabilities into owned training buffers before
+enables the CUDA-graph experiment. The `reduce-overhead` and `max-autotune`
+presets set Inductor's `triton.cudagraphs` option; an explicit
+`options={"triton.cudagraphs"=false}` keeps CUDA graphs disabled. With CUDA
+graphs enabled on a CUDA device, the orchestrator marks execution boundaries. It
+copies retained samples/probabilities into owned training buffers before
 another compiled call. NumPy conversion, feedback, losses, optimizer/scheduler
 policy, `pdf`, and `discrete_mass` remain eager. Compilation of `prob` includes
 the associated autograd work, but does not compile the whole optimization loop.
@@ -104,7 +121,7 @@ status and differentiable probabilities of the saved generated samples.
 | --- | --- | --- | --- |
 | `normalize_across_training_steps` | boolean | `false` | Use accumulated integration estimates instead of just the current window's normalization |
 | `stratified` | boolean | `false` | Compute separate objectives for the declared stratum axes, then combine them |
-| `stratum_weights` | `variance`, `mass`, or `uniform` | `variance` | Multiply each stratum's batch fraction by its accumulated absolute-weight variance, absolute-weight mean, or one |
+| `stratum_weights` | `variance`, `mass`, or `uniform` | `variance` | Multiply each stratum's batch count by its accumulated absolute-weight variance, absolute-weight mean, or one, normalized to unit sum |
 | `threshold` | positive finite number or Python `None` | `None` | Apply an arcsinh soft clip to normalized importance ratios in KL objectives |
 
 `variance` does not accept `threshold`. All-zero windows advance training with

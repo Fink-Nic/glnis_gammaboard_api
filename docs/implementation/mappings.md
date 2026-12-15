@@ -70,8 +70,10 @@ W(d, c, x) = J(d, c, x) * r(d, c, x) / q(d, c, x)
 ```
 
 Raw evaluator feedback receives `J * r`, while the loss applies the sampling
-probability correction. The adapter checkpoints pending combined factors so an
-interrupted feedback window can be resumed.
+probability correction. The raw adapter checkpoints pending combined factors so an
+interrupted feedback window can be resumed. GammaBoard's weighted worker feedback
+already contains `J * r`; only the proposal's `1/q` is removed, see the
+[feedback conventions](sampling-and-feedback.md#feedback-conventions-and-correction-ownership).
 
 ## Public density
 

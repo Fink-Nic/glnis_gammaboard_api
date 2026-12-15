@@ -8,7 +8,7 @@ process `args` object. Source:
 | --- | --- | --- | --- |
 | `kind` | string | `default` | Adapter implementation; currently only `default` is accepted |
 | `save_path` | path string or Python `None` | `None` | Destination of the binary checkpoint; required when saving |
-| `load_path` | path string or Python `None` | `None` | Proposal binary from a previous stage; starts fresh training state, not exact run recovery |
+| `load_path` | path string or Python `None` | `None` | Existing proposal binary from a previous stage; starts fresh training state, not exact run recovery |
 | `module` | table | `{}` | Proposal-module configuration; defaults to a mixed flow |
 | `orchestrator` | table | `{}` | Generation/training configuration; defaults to rectangular orchestration |
 | `mapping` | table or Python `None` | `None` | Optional layered coordinate mapping |

@@ -61,8 +61,10 @@ Transformer subnets can receive tensors with a sequence axis. The proposal's
 sampling and differentiable probability paths must use identical factorization
 and conditions after training, not only at zero-initialized weights.
 
-`prob` scores complete internal points. Discrete marginal/prefix queries belong
-to `discrete_mass` and stay eager. The orchestrator may compile `sample`/`prob`
+`prob` scores complete internal points. Return zero outside the support, and NaN where
+the density could not be computed; generation and training refuse the latter but treat
+zero as a known value. Discrete marginal/prefix queries belong to `discrete_mass`
+and stay eager. The orchestrator may compile `sample`/`prob`
 through a separate execution policy; module implementations should not install
 compiler wrappers into their serialized state. A stratum orchestrator can own
 one execution policy per child proposal.
@@ -91,6 +93,11 @@ An orchestrator receives the internal rectangular domain, shared proposal
 `module_kwargs`, and checkpoint `save_path`. Expose a configuration with
 `to_dict()` for the adapter's snapshot metadata. For local runners, expose the
 training-window/status information they use and a generation limit.
+
+`feedback(feedback, importance_weighted=False)` receives training targets in
+generation order. With `importance_weighted=True`, values include the weight `1/q`
+returned for each draw; remove it with the probability retained for that draw,
+validating counts and finiteness before changing any state.
 
 A module-per-stratum design can own child modules, optimizers, schedulers, and
 training states. It must also own pending draw provenance so feedback can be

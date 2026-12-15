@@ -33,13 +33,15 @@ loss; it does not reconstruct them from mapped evaluator coordinates.
 2. Generated internal samples/probabilities are appended to training buffers.
 3. When a full window has been generated but its feedback is incomplete,
    generation returns `GenerationStatus.WAITING`.
-4. `feedback(Feedback(...))` supplies raw values in generation order. Feedback
-   cannot exceed the number of generated but unconsumed training samples.
+4. `feedback(Feedback(...))` supplies values in generation order, in the
+   adapter's [feedback convention](#feedback-conventions-and-correction-ownership).
+   Feedback cannot exceed the number of generated but unconsumed training samples.
 5. A complete window triggers optimization, records the loss, increments the step,
    and resets the active buffer counts.
-6. After `training_steps`, generation reports `FINISHED` until the final snapshot
-   succeeds, or the local runner explicitly enters inference without persistence.
-   Subsequent draws have `training_remaining=None`; extra feedback is ignored.
+6. After `training_steps`, generation reports `FINISHED`; extra feedback is
+   ignored. The GammaBoard worker stays finished. The raw adapter's final snapshot,
+   or an explicit `enter_inference()`, continues in inference, whose draws have
+   `training_remaining=None`.
 
 The GammaBoard process contract supplies complete draws. The buffers also support
 fragmented draws/windows and persist their unfinished contents for recovery.
@@ -47,39 +49,95 @@ Every draw is copied into owned training buffers, including full windows, so
 later CUDA-graph invocations cannot overwrite retained outputs. Training
 generation uses `no_grad`; completed training switches the proposal to `eval`
 and generates under `inference_mode`. See [execution options](../configuration/orchestrators.md#execution-and-compilation).
-The local runner handles this handoff automatically. Persistent workers prepare
-and acknowledge their final checkpoint; see [the checkpoint lifecycle](checkpoints-and-stages.md).
-Inference is then available until the caller's external budget is exhausted.
+The local runner handles this handoff automatically. Snapshots never change a
+GammaBoard worker's draws: it continues the trained proposal in a fresh inference
+stage; see [the checkpoint lifecycle](checkpoints-and-stages.md). Inference is then
+available until the caller's external budget is exhausted.
 
 All-zero windows advance without changing the proposal or stepping the scheduler.
-Nonfinite losses/gradients skip optimization. Such skips still complete a window
-and are visible in loss history.
+Nonfinite losses/gradients skip optimization, as do gradients whose squares overflow:
+Adam accumulates those squares, and an infinite one would freeze its parameter for
+the rest of the run. Such skips still complete a window and are visible in loss history.
 
-## Raw feedback and correction ownership
+### Values that are refused
 
-`Feedback.unmasked_values` contains raw evaluator values. `Feedback.values`
-applies the requested/actual stratum mask when assignments are present. The
-adapter creates corrected feedback without mutating the caller's array or
-losing its assignments.
+Values that cannot be used correctly raise `ValueError` before they change training
+state; nothing is clipped or replaced.
+
+| Check | Refused | State afterwards |
+| --- | --- | --- |
+| Generated draw, before it is recorded | Density `q` that is nonpositive or nonfinite, `1/q` that is infinite in the model precision, nonfinite internal coordinates | No row of the draw is retained, including its earlier chunks |
+| Each feedback call | Wrong count, or a target that is nonfinite in the training precision | Unchanged |
+| Feedback completing a window | A weighted value `target/q` anywhere in the window above `min(max(training dtype), 1.2e142)` | Unchanged; the window stays open |
+
+The last check protects the running statistics, which square these values. They are
+always accumulated in float64, so every weighted value that float32 can represent has
+a finite variance. The float64 bound leaves room for the sample counts that multiply
+the squares; accepting a window therefore cannot make a later one fail. The message
+names the sample: when an earlier draw of the window supplied it, sending the last
+draw again cannot succeed. Restore an earlier checkpoint or start a new stage.
+
+Finite internal coordinates outside the unit cube are not refused by themselves, as
+a custom module can define another support. For the built-in flow, points outside
+its support have density zero. A finite point that its networks map to a
+nonfinite latent coordinate instead has density NaN, because zero would be wrong
+and a `uniform_fraction` would turn it into a plausible `epsilon * u`. For the
+same reason a failed flow draw invalidates its row even when a uniform draw
+replaces it.
+
+Coordinate mappings multiply the public weights after generation. The worker
+adapter checks that the mapped weights are positive and finite and that the
+coordinates are finite, as required by the GammaBoard SDK. If the mapping raises
+or this check fails, the draw is refused. Earlier outstanding draws keep their
+feedback positions. This does not rewind the random stream. The local runner
+counts nonfinite contributions as failures.
+
+## Feedback conventions and correction ownership
+
+`Feedback.unmasked_values` contains one value per generated sample.
+`Feedback.values` applies the requested/actual stratum mask when assignments are
+present. The adapters create corrected feedback without mutating the caller's
+array or losing its assignments.
 
 If the internal proposal probability is `q`, the mapping Jacobian is `J`, and
-the separate integration correction is `r`, then:
+the separate integration correction is `r`, the returned batch weight is
+`J * r / q`. The loss and the training statistics divide by `q` themselves, so
+they receive the target `J * r * T * f`. Here `f` is the masked evaluator value
+and `T` is the product of any outer factors applied after generation (one for
+the local runner). The two adapters differ only in what their callers send:
 
-```text
-returned batch weight       = J * r / q
-value supplied to the loss  = raw masked evaluator value * J * r
-```
+| Caller | Adapter | Feedback value | Target supplied to the orchestrator |
+| --- | --- | --- | --- |
+| Local runner or direct Python use | `GammaBoardSampler` | `f` | `f * J * r` |
+| GammaBoard worker ([run_sampler.py](../../src/run_sampler.py), `glnis-gammaboard-sampler`) | `GammaBoardProcessSampler` | `W * f`, with `W = T * J * r / q` | `W * f * q = J * r * T * f` |
 
-The loss already accounts for `q`. Multiplying feedback by the batch's full
-importance weight would apply the proposal correction twice. Pending `J * r`
-values follow feedback order and are stored as `pending_mapping_weights` in
-snapshot metadata. See [mapping semantics](mappings.md).
+GammaBoard multiplies each projected value by the draw's complete outer weight,
+the product of the returned sampler weight and any later weight factors.
+GammaBoard requires sampler weights to be finite and strictly positive.
+The projection itself may be signed or zero.
+The worker adapter asks the orchestrator to remove its own `1/q`, using the
+probability retained for that draw in the training buffer. It never divides by
+`J`, `r` or `T` and keeps no pending adapter state. Information lost through
+rounding, underflow or overflow on the wire cannot be recovered. Treating
+weighted feedback as raw applies the proposal correction twice.
+
+The raw adapter stores pending `J * r` values in feedback order as
+`pending_mapping_weights` in snapshot metadata; the worker adapter leaves this
+list empty. Both copy feedback into owned buffers and
+[check it](#values-that-are-refused) before changing any training state. Snapshots
+record the convention; exact restore of outstanding draws requires the same
+adapter, see [persistence](checkpoints-and-stages.md#exact-recovery).
+See [mapping semantics](mappings.md).
 
 ## Strata
 
-Rectangular domains may declare leading stratum axes. The adapter preserves
-those public axes and passes a domain with sampled singleton-free stratum axes
-to the orchestrator. GammaBoard can supply requested and actual stratum labels;
+Rectangular domains may declare leading stratum axes, through `strata_dims` or
+as nested discrete domains with the `stratum` axis role. GammaBoard nests them this way
+around a graph axis. The adapter preserves those public axes and passes a flat
+domain with sampled singleton-free stratum axes to the orchestrator, so that
+[every nesting of one layout](../../tests/test_nested_strata.py) trains identically.
+All branches must declare the same number of stratum axes; other domains are
+refused. GammaBoard can supply requested and actual stratum labels;
 the feedback mask removes mismatched samples from the training target.
 
 The built-in orchestrator uses the masked values; it does not duplicate models
@@ -88,16 +146,28 @@ models must retain draw provenance, route feedback, and checkpoint all pending
 routing state. See [extension guidance](extending.md#orchestrators-and-strata).
 
 With `loss.stratified=true`, the loss evaluates each requested stratum separately
-and combines the objectives as `sum_s (n_s / N) * a_s * L_s`. `stratum_weights`
-selects the multiplier `a_s`: `uniform` uses one, `mass` uses the running mean
-of absolute importance-weighted values within the stratum, and `variance` uses
-their running sample variance. Thus `uniform` retains the batch fractions; it
-does not assign equal total weight to strata with different sample counts.
-These multipliers always use accumulated statistics, independently of
+and combines the objectives as `sum_s w_s * L_s` with
+`w_s = n_s * a_s / sum_t n_t * a_t`, summed over the strata of the window.
+`stratum_weights` selects the multiplier `a_s`: `uniform` uses one, `mass` uses
+the running mean of absolute importance-weighted values within the stratum, and
+`variance` uses their running sample variance. Thus `uniform` retains the batch
+fractions `n_s / N`; it does not assign equal total weight to strata with different
+sample counts. These multipliers always use accumulated statistics, independently of
 `normalize_across_training_steps`, which selects the target normalization inside
-each objective. See [the configuration reference](../configuration/orchestrators.md#losses).
+each objective. Only their ratios matter for the objective, so the weights sum to
+one: the loss and Adam's steps do not depend on the integrand's units (squared for
+`variance`), and one large outlier does not overflow Adam's squared gradients. The
+bases are divided by the largest one before `variance` squares them, so neither
+underflows or overflows before the ratio is taken. If all multipliers vanish, for
+example `variance` with constant values in every stratum, the loss is zero without
+gradient. See [the configuration reference](../configuration/orchestrators.md#losses).
 
 ### Three-dimensional Sine comparison
+
+These runs predate the normalization of the stratum weights to unit sum. At this
+integrand's scale of order one, Adam's steps were not limited by its `eps`, but
+the `mass` and `variance` losses had a different scale at each step; the table
+was not measured again with the normalized weights.
 
 The [comparison harness](../../tests/test_stratified_loss_smoke.py) was run with
 the existing `SineIntegrand(continuous_dims=3, omega=1, offset=0.2)`, whose integral

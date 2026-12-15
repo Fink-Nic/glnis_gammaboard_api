@@ -2,27 +2,26 @@
 # Runs gg -> HHH @ 1L using the neural importance sampling process sampler
 # =============================================================================
 
-replacements = {
-    seed = 0,
-    state_folder = "states/showcase/gg_hhh",
-    target_real = 5.4660399e-6,
-    target_imag = 1.892036e-6,
-    sample_samples = 10_000_000,
-    train_steps = 1_000,
-    train_batch_size = 2_000,
-    train_samples = 2_000_000,
-    max_batch_size = 262_144,
-    max_generation_size = 262_144,
-    flow_layers = 3,
-    flow_units = 512,
-    rqs_bins = 10,
-    rqs_bin_width = 3e-4,
-    rqs_bin_height = 5e-4,
-    rqs_bin_derivative = 1e-4,
-}
-
 name = 'gg_hhh_1L_neural_flow'
 target = { kind = "vector", components = { real = "$(target_real:5.4660399e-6)", imag = "$(target_imag:1.892036e-6)" } }
+
+[replacements]
+seed = 0
+state_folder = "states/showcase/gg_hhh"
+target_real = 5.4660399e-6
+target_imag = 1.892036e-6
+sample_samples = 10_000_000
+train_steps = 1_000
+train_batch_size = 2_000
+train_samples = 2_000_000
+max_batch_size = 262_144
+max_generation_size = 262_144
+flow_layers = 3
+flow_units = 512
+rqs_bins = 10
+rqs_bin_width = 3e-4
+rqs_bin_height = 5e-4
+rqs_bin_derivative = 1e-4
 
 [evaluator]
 kind = "gammaloop"
@@ -53,11 +52,13 @@ seed = "$(seed:0)"
 training_steps = "$(train_steps:1_000)"
 training_batch_size = "$(train_batch_size:2_000)"
 use_gpu = true
-cuda_id = "auto"
+gpu_id = "auto"
 
-[task_queue.sampler.config.args.sampler.flow_config]
+[task_queue.sampler.config.args.module.flow.subnet]
 layers = "$(flow_layers:4)"
 units = "$(flow_units:1_000)"
+
+[task_queue.sampler.config.args.module.flow.spline]
 bins = "$(rqs_bins:10)"
 min_bin_width = "$(rqs_bin_width:3e-4)"
 min_bin_height = "$(rqs_bin_height:5e-4)"
@@ -71,8 +72,24 @@ max_generation_size = "$(max_generation_size:262_144)"
 name = "sample"
 kind = "sample"
 stop_condition = { max_samples = "$(sample_samples:1_000_000_000)" }
-sampler = { from_name = "train" }
 accumulator = { config = "gammaloop" }
+
+# Completed training stays FINISHED, so restoring "train" would not sample.
+# A fresh frozen stage continues its proposal with a separate checkpoint and
+# otherwise inherits the training settings; its seed derives from the training seed.
+[task_queue.sampler]
+from_stage = "train"
+
+[task_queue.sampler.config]
+kind = "process_sampler"
+command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+cwd = "$resources/.."
+
+[task_queue.sampler.config.args]
+save_path = 'artifacts/gammaboard_nis_checkpoints/gg_hhh/1L/model_$(seed:0)_inference.pt'
+
+[task_queue.sampler.config.args.orchestrator]
+training_steps = 0
 
 [task_queue.queue_tuning]
 max_batch_size = "$(max_batch_size:32_768)"

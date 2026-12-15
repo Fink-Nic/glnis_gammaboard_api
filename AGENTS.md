@@ -2,8 +2,9 @@
 
 ## Project map
 
-- `src/gammaboard_sampler.py`: GammaBoard adapter, public domains, mapping
-  corrections, density queries, snapshots, and stage handoff.
+- `src/gammaboard_sampler.py`: raw-feedback public adapter and weighted-feedback
+  GammaBoard worker adapter, public domains, mapping corrections, density queries,
+  snapshots, and stage handoff. `src/run_sampler.py` starts the worker adapter.
 - `src/glnis/core/nn/orchestrator.py`: generation windows, optimization, runtime
   settings, and training-state persistence.
 - `src/glnis/core/nn/sampler_module.py`: sampler-module interfaces and mixed flows.
@@ -40,8 +41,12 @@
 - Public sample dimensions include singleton discrete axes. Internal proposal
   dimensions omit singleton axes and may add hidden mapping channels. Keep
   generation, density queries, and discrete constraints consistent about this.
-- Feedback contains raw evaluator values. Preserve GammaBoard's stratum mask.
-  Apply mapping corrections once; do not apply the proposal's importance weight
+- `GammaBoardSampler` feedback (local runner, direct callers) contains raw
+  evaluator values. The GammaBoard worker uses `GammaBoardProcessSampler`, whose
+  feedback is GammaBoard's `W * f`, already including mapping and outer factors;
+  the orchestrator removes only its retained `1/q`. Both give the training target
+  `J * r * T * f`. Preserve GammaBoard's stratum mask. Apply mapping corrections
+  once, never divide by them, and do not apply the proposal's importance weight
   again during feedback.
 - Keep coordinate Jacobians, integration/partition weights, and probability
   densities distinct. `Mapping.forward`/`backward` return `(jacobian, continuous)`;
@@ -49,8 +54,10 @@
   separately. An identity transform has unit Jacobians in both directions.
   Do not add separate density-transform aliases or density-mode flags.
 - Exact restore retains optimizer/scheduler state, RNG state, unfinished training
-  buffers, and pending mapping weights. Fresh stages retain compatible proposal
-  parameters and reset training state. Keep these two operations distinct.
+  buffers, and pending mapping weights. It refuses outstanding draws recorded for
+  the other feedback convention before restoring any state. Fresh stages retain
+  compatible proposal parameters and reset training state. Keep these two
+  operations distinct.
 - Register PyTorch parameters and buffers appropriately, and respect configured
   device and precision without changing process-wide defaults as a side effect.
 - `prob` scores complete internal points. Keep partial discrete queries in eager
