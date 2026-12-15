@@ -490,10 +490,18 @@ def test_checked_feedback_rejects_list_labels_and_invalid_prefixes():
     fb.strata.actual_labels = [0, 0]
     with pytest.raises(ValueError, match="numpy integer array"):
         checked_feedback_values(fb)
-    fb2 = Feedback(np.array([1., 2.]), StratumAssignments(((0,), (1,)), requested.copy(), requested.copy()))
-    fb2.strata.prefixes = ()
-    with pytest.raises(ValueError, match="prefixes"):
-        checked_feedback_values(fb2)
+    for bad_prefixes in ((), ((),), ((-1,), (0,)), ((0,), (0,)), ((1,), (0,))):
+        fb2 = Feedback(np.array([1., 2.]), StratumAssignments(((0,), (1,)), requested.copy(), requested.copy()))
+        fb2.strata.prefixes = bad_prefixes
+        with pytest.raises(ValueError, match="prefixes"):
+            checked_feedback_values(fb2)
+    if np.finfo(np.longdouble).maxexp > np.finfo(np.float64).maxexp:
+        huge = np.array([np.longdouble("1e400"), np.longdouble("1.0")], dtype=np.longdouble)
+        assert np.isfinite(huge).all()
+        fb3 = Feedback(np.array([1., 2.]))
+        fb3.unmasked_values = huge
+        with pytest.raises(ValueError, match="nonfinite"):
+            checked_feedback_values(fb3)
 
 
 def test_loss_config_rejects_invalid_stratum_weights():
@@ -503,14 +511,25 @@ def test_loss_config_rejects_invalid_stratum_weights():
             LossConfig(stratum_weights=bad)
 
 
-def test_worker_generate_rolls_back_on_float64_overflow(sampler_settings):
-    sampler = GammaBoardProcessSampler(domain=RectangularDomain((), 2), **deepcopy(sampler_settings))
+def test_worker_generate_rolls_back_on_float64_overflow_and_discrete_bounds(sampler_settings):
+    sampler = GammaBoardProcessSampler(domain=RectangularDomain((2,), 2), **deepcopy(sampler_settings))
     before = (sampler.training_status.num_generated, sampler.training_status.produced_batches)
     orig = sampler._apply_mapping
-    def overflowing_map(xs_d, xs_c, inverse=False):
+    if np.finfo(np.longdouble).maxexp > np.finfo(np.float64).maxexp:
+        huge = np.longdouble("1e400")
+        assert np.isfinite(huge)
+        def overflowing_map(xs_d, xs_c, inverse=False):
+            xs_d, xs_c, jac, iw = orig(xs_d, xs_c, inverse=inverse)
+            return xs_d, np.full(xs_c.shape, huge, dtype=np.longdouble), jac, iw
+        sampler._apply_mapping = overflowing_map
+        with pytest.raises(ValueError, match="finite"):
+            sampler.generate(4)
+        assert (sampler.training_status.num_generated, sampler.training_status.produced_batches) == before
+
+    def bad_discrete_map(xs_d, xs_c, inverse=False):
         xs_d, xs_c, jac, iw = orig(xs_d, xs_c, inverse=inverse)
-        return xs_d, np.full_like(xs_c, np.float128(1e400) if hasattr(np, "float128") else np.inf, dtype=object if not hasattr(np, "float128") else np.float128), jac, iw
-    sampler._apply_mapping = overflowing_map
-    with pytest.raises(ValueError, match="finite"):
+        return np.full_like(xs_d, 2), xs_c, jac, iw
+    sampler._apply_mapping = bad_discrete_map
+    with pytest.raises(ValueError, match="discrete"):
         sampler.generate(4)
     assert (sampler.training_status.num_generated, sampler.training_status.produced_batches) == before

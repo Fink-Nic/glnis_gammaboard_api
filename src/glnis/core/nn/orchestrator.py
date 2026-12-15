@@ -39,24 +39,30 @@ def checked_feedback_values(feedback: Feedback) -> NDArray:
     unmasked = np.asarray(feedback.unmasked_values)
     if unmasked.ndim != 1 or unmasked.dtype.kind not in "fiu":
         raise ValueError("feedback values must be a one-dimensional real array")
-    nonfinite = np.flatnonzero(~np.isfinite(unmasked))
+    unmasked_f64 = unmasked.astype(np.float64, copy=False)
+    nonfinite = np.flatnonzero(~np.isfinite(unmasked_f64))
     if len(nonfinite):
         raise ValueError(f"feedback has {len(nonfinite)} nonfinite values, first at row {int(nonfinite[0])}; "
                          "a failed evaluation must fail its batch rather than reach training")
     strata = feedback.strata
     if strata is None:
-        return unmasked.astype(np.float64, copy=False)
+        return unmasked_f64
     prefixes = getattr(strata, "prefixes", None)
     if not isinstance(prefixes, (list, tuple)) or not prefixes:
         raise ValueError("feedback strata must provide a nonempty prefixes table")
     prefix_len = None
+    prev_prefix = None
     for prefix in prefixes:
-        if not isinstance(prefix, (list, tuple)) or any(type(v) is not int for v in prefix):
-            raise ValueError("feedback strata prefixes must be tuples of integers")
+        if not isinstance(prefix, (list, tuple)) or not prefix or any(type(v) is not int or v < 0 for v in prefix):
+            raise ValueError("feedback strata prefixes must be nonempty tuples of nonnegative integers")
         if prefix_len is None:
             prefix_len = len(prefix)
         elif len(prefix) != prefix_len:
             raise ValueError("feedback strata prefixes must have consistent length")
+        key = tuple(prefix)
+        if prev_prefix is not None and key <= prev_prefix:
+            raise ValueError("feedback strata prefixes must be unique and strictly sorted")
+        prev_prefix = key
     validated = {}
     for name in ("requested_labels", "actual_labels"):
         raw = getattr(strata, name)
@@ -67,11 +73,7 @@ def checked_feedback_values(feedback: Feedback) -> NDArray:
             raise ValueError(f"feedback stratum {name} must label every value within its "
                              f"{len(prefixes)} prefixes")
         validated[name] = raw
-    values = np.where(validated["requested_labels"] == validated["actual_labels"],
-                      unmasked.astype(np.float64, copy=False), 0.0)
-    if values.shape != unmasked.shape or not np.isfinite(values).all():
-        raise ValueError("masked feedback values must be finite and match the unmasked values")
-    return values
+    return np.where(validated["requested_labels"] == validated["actual_labels"], unmasked_f64, 0.0)
 
 
 @dataclass
