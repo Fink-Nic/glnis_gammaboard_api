@@ -49,6 +49,10 @@ class MetaDataParser:
             raise NotImplementedError(
                 "Graph properties must be supplied via 'graph_properties' config key if not using GammaLoop evaluator."
             )
+        if getattr(self.metadata, "views", 1) != 1:
+            # The graph describes one view; the domain packs several of them.
+            raise ValueError(f"GammaLoop graph mappings describe one view, but group_mean packs "
+                             f"{self.metadata.views} views per draw; sample group_mean draws without a mapping")
 
         integrand_data = json.loads(gammaloop_native().parse_state_simplified(
             self.metadata.state_folder, self.metadata.process_id, self.metadata.integrand_name))

@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from gammaboard_process import (DiscreteAxisRole, Domain, Feedback, GenerationStatus, RectangularDomain, SampleBatch,
                                 Sampler)
-from glnis.core.nn.orchestrator import Orchestrator
+from glnis.core.nn.orchestrator import Orchestrator, checked_feedback_values
 from glnis.utils.types import Config
 
 
@@ -24,19 +24,47 @@ class GammaLoopEvaluatorMetadata:
     momentum_space: bool = False
     coordinate_space: str = "x_space"
     domain_axes: list[str] = field(default_factory=lambda: [])
+    # Views of one draw under GammaBoard's group_mean; the child describes one view.
+    views: int = 1
 
     @classmethod
-    def from_dict(cls, metadata):
+    def from_dict(cls, metadata, *, views: int = 1):
         if metadata.get("kind") != "gammaloop":
             raise ValueError("GammaLoop metadata must have kind='gammaloop'")
         return cls(state_folder=str(metadata["state_folder"]), process_id=int(metadata["process_id"]),
                    integrand_name=str(metadata["integrand_name"]),
                    momentum_space=bool(metadata.get("momentum_space", False)),
                    coordinate_space=str(metadata.get("coordinate_space", "x_space")),
-                   domain_axes=[str(axis) for axis in metadata.get("domain_axes", [])])
+                   domain_axes=[str(axis) for axis in metadata.get("domain_axes", [])], views=views)
+
+
+def group_mean_views(evaluator_metadata) -> int | None:
+    """Views per draw of GammaBoard ``group_mean`` metadata, or None for any other evaluator.
+
+    GammaBoard nests the child's metadata as ``{"kind": "group_mean", "views": n,
+    "child": {...}}``. A draw then packs ``n`` views of the child's purely
+    continuous coordinates. Malformed or nested groups are refused, since they
+    cannot describe the packed domain.
+    """
+    if not evaluator_metadata or evaluator_metadata.get("kind") != "group_mean":
+        return None
+    views = evaluator_metadata.get("views")
+    if type(views) is not int or views < 1:
+        raise ValueError(f"group_mean evaluator metadata needs a positive integer views, got {views!r}")
+    child = evaluator_metadata.get("child")
+    if not isinstance(child, dict) or not isinstance(child.get("kind"), str):
+        raise ValueError("group_mean evaluator metadata needs the child evaluator's metadata table")
+    if child["kind"] == "group_mean":
+        raise ValueError("nested group_mean evaluators are unsupported")
+    return views
 
 
 def parse_gammaloop_metadata(evaluator_metadata):
+    """GammaLoop metadata, also when wrapped by group_mean; None for other evaluators."""
+    views = group_mean_views(evaluator_metadata)
+    if views is not None:
+        child = evaluator_metadata["child"]
+        return GammaLoopEvaluatorMetadata.from_dict(child, views=views) if child["kind"] == "gammaloop" else None
     if not evaluator_metadata or evaluator_metadata.get("kind") != "gammaloop":
         return None
     return GammaLoopEvaluatorMetadata.from_dict(evaluator_metadata)
@@ -140,6 +168,10 @@ class GammaBoardSampler(Sampler):
             save_path=save_path, load_path=load_path, module=module, orchestrator=orchestrator, parser=parser,
             mapping=mapping, graph_properties=graph_properties, evaluator_metadata=evaluator_metadata)
         self._input_continuous_dims = self.continuous_dims
+        views = group_mean_views(self.cfg.evaluator_metadata)
+        if views is not None:
+            self._check_group_mean(domain, views)
+        self.views = views or 1
         if self.cfg.mapping is not None:
             from glnis.core.parser import MetaDataParser
             metadata_parser = MetaDataParser(config=self.cfg.parser, metadata=self.cfg.evaluator_metadata,
@@ -265,14 +297,15 @@ class GammaBoardSampler(Sampler):
             if jac is not None:
                 mapping_weight = jac * integration_weight
                 result.weights *= mapping_weight
-                if self.WEIGHTED_FEEDBACK:
-                    # Match the process codec before committing a pending draw.
-                    if not np.isfinite(result.weights).all() or (result.weights <= 0).any():
-                        raise ValueError("sampling weights must be finite and positive")
-                    if not np.isfinite(result.xs_continuous).all():
-                        raise ValueError("continuous inputs must be finite")
-                elif result.training_remaining is not None:
+                if not self.WEIGHTED_FEEDBACK and result.training_remaining is not None:
                     self.pending_mapping_weights.extend(mapping_weight.tolist())
+            if self.WEIGHTED_FEEDBACK:
+                # Match the process codec before committing a pending draw: a draw
+                # the worker cannot send would shift all later feedback.
+                if not np.isfinite(result.weights).all() or (result.weights <= 0).any():
+                    raise ValueError("sampling weights must be finite and positive")
+                if not np.isfinite(result.xs_continuous).all():
+                    raise ValueError("continuous inputs must be finite")
         except BaseException:
             # No feedback will arrive for this draw. Keep earlier draws in order.
             status.num_generated, status.produced_batches = recorded
@@ -285,18 +318,32 @@ class GammaBoardSampler(Sampler):
             # orchestrator's own 1/q is removed, without dividing by any factor.
             self.orchestrator.feedback(feedback, importance_weighted=True)
             return
+        if self.mapping is None or not self.pending_mapping_weights:
+            self.orchestrator.feedback(feedback)
+            return
+        # Refuse invalid values before they are combined with the mapping weights.
+        checked_feedback_values(feedback)
         count = len(feedback.unmasked_values)
-        if self.mapping is None:
-            self.orchestrator.feedback(feedback)
-            return
-        if not self.pending_mapping_weights:
-            self.orchestrator.feedback(feedback)
-            return
         if len(self.pending_mapping_weights) < count:
             raise ValueError("feedback values exceed pending mapping weight length")
         mapped = Feedback(feedback.unmasked_values * np.asarray(self.pending_mapping_weights[:count]), feedback.strata)
         self.orchestrator.feedback(mapped)
         del self.pending_mapping_weights[:count]
+
+    def _check_group_mean(self, domain: Domain, views: int) -> None:
+        """Accept only the packed domain of ``views`` purely continuous child views.
+
+        Each draw has one weight ``W`` and receives ``W * mean(f_1, ..., f_n)``, so the
+        proposal samples the packed coordinates as a whole. A coordinate mapping would
+        give every view its own Jacobian, which that single weight cannot carry, and
+        a GammaLoop graph mapping would mistake the packed coordinates for one point.
+        """
+        if self.discrete_cardinalities or not self.continuous_dims or self.continuous_dims % views:
+            raise ValueError(f"group_mean with {views} views needs a purely continuous domain of a positive "
+                             f"multiple of {views} coordinates, got {domain.to_dict()}")
+        if self.cfg.mapping is not None:
+            raise ValueError("a coordinate mapping cannot be applied to group_mean draws: each view would need "
+                             "its own Jacobian, but a draw carries one weight; remove the mapping")
 
     def _check_pending_feedback(self, snapshot: GammaBoardSamplerSnapshot) -> None:
         """Reject pending feedback state this adapter cannot interpret, before restoring."""

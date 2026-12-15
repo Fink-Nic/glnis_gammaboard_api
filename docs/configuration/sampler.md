@@ -14,7 +14,7 @@ process `args` object. Source:
 | `mapping` | table or Python `None` | `None` | Optional layered coordinate mapping |
 | `parser` | table or Python `None` | `None` | Metadata-parser settings |
 | `graph_properties` | table or Python `None` | `None` | Explicit graph data used by mapping layers |
-| `evaluator_metadata` | table or Python `None` | `None` | Evaluator context, including optional GammaLoop state identifiers |
+| `evaluator_metadata` | table or Python `None` | `None` | Evaluator context, including optional GammaLoop state identifiers, directly or as a GammaBoard `group_mean` child |
 
 `kind` is accepted by the constructor, rather than stored as a field of
 `GammaBoardSamplerConfig`. Python callers may pass a `cfg` instance instead of

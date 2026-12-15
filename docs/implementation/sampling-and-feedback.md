@@ -38,8 +38,8 @@ loss; it does not reconstruct them from mapped evaluator coordinates.
    Feedback cannot exceed the number of generated but unconsumed training samples.
 5. A complete window triggers optimization, records the loss, increments the step,
    and resets the active buffer counts.
-6. After `training_steps`, generation reports `FINISHED`; extra feedback is
-   ignored. The GammaBoard worker stays finished. The raw adapter's final snapshot,
+6. After `training_steps`, generation reports `FINISHED`; extra valid feedback is
+   ignored, while [invalid feedback](#values-that-are-refused) is still refused. The GammaBoard worker stays finished. The raw adapter's final snapshot,
    or an explicit `enter_inference()`, continues in inference, whose draws have
    `training_remaining=None`.
 
@@ -67,7 +67,8 @@ state; nothing is clipped or replaced.
 | Check | Refused | State afterwards |
 | --- | --- | --- |
 | Generated draw, before it is recorded | Density `q` that is nonpositive or nonfinite, `1/q` that is infinite in the model precision, nonfinite internal coordinates | No row of the draw is retained, including its earlier chunks |
-| Each feedback call | Wrong count, or a target that is nonfinite in the training precision | Unchanged |
+| Each feedback call, also after training | A non-one-dimensional array; a NaN or infinite value in any row, including rows the stratum mask removes; stratum labels that do not label every value within their prefix table | Unchanged |
+| Each training feedback call | Wrong count, or a target that is nonfinite in the training precision | Unchanged |
 | Feedback completing a window | A weighted value `target/q` anywhere in the window above `min(max(training dtype), 1.2e142)` | Unchanged; the window stays open |
 
 The last check protects the running statistics, which square these values. They are
@@ -76,6 +77,16 @@ a finite variance. The float64 bound leaves room for the sample counts that mult
 the squares; accepting a window therefore cannot make a later one fail. The message
 names the sample: when an earlier draw of the window supplied it, sending the last
 draw again cannot succeed. Restore an earlier checkpoint or start a new stage.
+
+The SDK already refuses nonfinite values when it constructs `Feedback`. The
+orchestrator checks again ([`checked_feedback_values`](../../src/glnis/core/nn/orchestrator.py)),
+since the arrays stay mutable and direct callers build their own objects. A
+nonfinite value marks a failed evaluation even in a masked row; masking it to zero
+would silently train on a different window. Feedback from evaluations that succeeded
+only numerically is not detectable here: configure GammaBoard's GammaLoop evaluator
+with `reject_flagged_rows = true`, so that rows flagged as NaN or unstable fail their
+batch before any feedback is sent. After a refusal, the same draw accepts its valid
+feedback as if nothing had been sent.
 
 Finite internal coordinates outside the unit cube are not refused by themselves, as
 a custom module can define another support. For the built-in flow, points outside
@@ -86,8 +97,8 @@ same reason a failed flow draw invalidates its row even when a uniform draw
 replaces it.
 
 Coordinate mappings multiply the public weights after generation. The worker
-adapter checks that the mapped weights are positive and finite and that the
-coordinates are finite, as required by the GammaBoard SDK. If the mapping raises
+adapter checks every draw, mapped or not, for positive and finite weights and
+finite coordinates, as required by the GammaBoard SDK. If the mapping raises
 or this check fails, the draw is refused. Earlier outstanding draws keep their
 feedback positions. This does not rewind the random stream. The local runner
 counts nonfinite contributions as failures.
@@ -128,6 +139,25 @@ list empty. Both copy feedback into owned buffers and
 record the convention; exact restore of outstanding draws requires the same
 adapter, see [persistence](checkpoints-and-stages.md#exact-recovery).
 See [mapping semantics](mappings.md).
+
+### Grouped observations
+
+GammaBoard's [`group_mean`](../../../gammaboard/docs/group-mean.md) evaluator packs
+`n` views of a child's `d` continuous coordinates into one draw of `n * d`
+coordinates. Its evaluator metadata nests the child's:
+`{"kind": "group_mean", "views": n, "child": {"kind": "gammaloop", ...}}`.
+The draw keeps one weight `W`, and the worker receives `W * mean(f_1, ..., f_n)`.
+The proposal therefore samples the packed point as a whole, `1/q` is removed once,
+and the target is `T * mean(f_1, ..., f_n)`. Feedback lengths, training windows,
+checkpoints and pending draws count whole draws.
+
+`parse_gammaloop_metadata` returns the child's GammaLoop metadata with its `views`.
+The adapter records them as `views` (one without a group). It requires a purely
+continuous public domain whose width is a positive multiple of `views`, and refuses
+malformed or nested groups. It also refuses any coordinate `mapping` with a group:
+each view would need its own Jacobian, which a single weight cannot carry, and a
+graph mapping would treat the packed views as one point. A defensive
+`uniform_fraction` mixes in the uniform density of the packed cube, so `W <= 1/epsilon`.
 
 ## Strata
 

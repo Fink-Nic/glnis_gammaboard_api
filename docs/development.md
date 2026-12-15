@@ -79,6 +79,7 @@ installed backend still fail.
 | --- | --- |
 | Public generation, domains, feedback, masses | [test_gammaboard_sampler.py](../tests/test_gammaboard_sampler.py) |
 | GammaBoard worker (weighted) feedback, conventions in snapshots, owned feedback buffers | [test_process_feedback.py](../tests/test_process_feedback.py) |
+| `group_mean` metadata and packed draws, refusal of nonfinite or malformed feedback | [test_grouped_feedback.py](../tests/test_grouped_feedback.py) |
 | Conditioning and sample/probability identities | [test_flow_modules.py](../tests/test_flow_modules.py) |
 | Spline boundaries, invertibility, and Jacobians | [test_spline_transform.py](../tests/test_spline_transform.py) |
 | Mapping geometry, partitions, raw feedback, PDFs | [test_mapped_sampler.py](../tests/test_mapped_sampler.py), [test_layered_mapping.py](../tests/test_layered_mapping.py) |

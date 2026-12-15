@@ -150,6 +150,13 @@ the proposal's `1/q`, so training uses the mapped value times the outer factors.
 Do not divide feedback by the weights or send raw values to the worker; see the
 [feedback conventions](../implementation/sampling-and-feedback.md#feedback-conventions-and-correction-ownership).
 
+Feedback containing NaN or infinite values, in any row, raises `ValueError`
+before training state changes, as do malformed stratum labels; nothing is clipped
+or masked to zero. Set `reject_flagged_rows = true` on the GammaLoop evaluator
+(also when it is a `group_mean` child) so that rows GammaLoop flags as NaN or
+unstable fail their batch instead of reaching the sampler; see the
+[refused values](../implementation/sampling-and-feedback.md#values-that-are-refused).
+
 Configure `save_path` before using GammaBoard: this sampler requires it for
 `snapshot()`, including inference snapshots. GammaBoard's periodic checkpointing,
 completion and shutdown can request snapshots. The sampler prepares its file and
@@ -174,6 +181,12 @@ mismatch requires regeneration with the matching build/runtime. The ordinary
 core process sampler can be used with GammaBoard's native GammaLoop evaluator.
 Optional coordinate mappings are described separately in
 [mapping configuration](../configuration/mappings.md).
+
+A GammaLoop evaluator wrapped in GammaBoard's `group_mean` (`views = n`) is
+supported without a mapping. The sampler then draws the packed `n * d` continuous
+coordinates as one point and trains on the group mean; it refuses a `mapping`, a
+domain that does not pack whole views, and malformed or nested group metadata.
+See [grouped observations](../implementation/sampling-and-feedback.md#grouped-observations).
 
 ## Compilation and the process deadline
 

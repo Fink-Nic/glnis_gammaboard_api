@@ -24,6 +24,39 @@ from glnis.core.nn.schedulers import Scheduler
 from glnis.utils.types import BuildFromKind, Config, RectangularTrainingStatus
 
 
+def checked_feedback_values(feedback: Feedback) -> NDArray:
+    """Return GammaBoard's masked training values, refusing feedback that cannot be trusted.
+
+    The SDK validates a ``Feedback`` when it is constructed, but its arrays stay
+    mutable and direct callers may build their own. Every unmasked value must be
+    finite, including rows the stratum mask removes: a nonfinite value marks a
+    failed evaluation, and masking it to zero would train on a silently altered
+    window. Stratum assignments must label every value within the prefix table.
+    This only reads the feedback, so a refusal leaves all caller and training state
+    unchanged. Pair it with GammaBoard's ``reject_flagged_rows = true`` so that
+    flagged rows fail the batch before any feedback is sent.
+    """
+    unmasked = np.asarray(feedback.unmasked_values)
+    if unmasked.ndim != 1 or unmasked.dtype.kind not in "fiu":
+        raise ValueError("feedback values must be a one-dimensional real array")
+    nonfinite = np.flatnonzero(~np.isfinite(unmasked))
+    if len(nonfinite):
+        raise ValueError(f"feedback has {len(nonfinite)} nonfinite values, first at row {int(nonfinite[0])}; "
+                         "a failed evaluation must fail its batch rather than reach training")
+    strata = feedback.strata
+    if strata is not None:
+        for name in ("requested_labels", "actual_labels"):
+            labels = np.asarray(getattr(strata, name))
+            if (labels.shape != unmasked.shape or labels.dtype.kind not in "iu"
+                    or (labels < 0).any() or (labels >= len(strata.prefixes)).any()):
+                raise ValueError(f"feedback stratum {name} must label every value within its "
+                                 f"{len(strata.prefixes)} prefixes")
+    values = np.asarray(feedback.values, dtype=np.float64)
+    if values.shape != unmasked.shape or not np.isfinite(values).all():
+        raise ValueError("masked feedback values must be finite and match the unmasked values")
+    return values
+
+
 @dataclass
 class OrchestratorConfig(Config):
     save_path: str | None = None
@@ -503,9 +536,11 @@ class RectangularOrchestrator(Orchestrator):
             self.optimizer = None
 
     def feedback(self, feedback: Feedback, *, importance_weighted: bool = False) -> None:
+        # Invalid feedback fails even when completed training would ignore it.
+        values = checked_feedback_values(feedback)
         if self.training_status.step >= self.cfg.training_steps:
             return
-        self.training_status.add_feedback_data(np.asarray(feedback.values), importance_weighted=importance_weighted)
+        self.training_status.add_feedback_data(values, importance_weighted=importance_weighted)
         if self.training_status.test_ready_for_training():
             self.optimization_step()
 
