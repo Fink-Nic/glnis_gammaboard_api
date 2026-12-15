@@ -104,6 +104,23 @@ properties. The descriptive fields do not automatically choose coordinate layers
 The optional native companion, pydot, and symbolic backend are required for state
 parsing; explicit graph data avoid these imports.
 
+The companion reads GammaLoop states of version 27 only; regenerate states of any
+other version. It supports generated amplitudes and cross sections. In the parsed
+properties:
+
+- Edges are the internal edges that carry loop momentum. Initial-state edges of a
+  cross section and internal edges fixed by the external momenta are left out.
+- `generation_lmb_edges` follows GammaLoop's loop momenta `K(0), K(1), ...`, the
+  order of a momentum-space point.
+- Each row of `lmb_edges` is one hidden mapping channel. Its index is not
+  GammaLoop's sampling-channel ID.
+- `orientation_signatures` has one entry per GammaLoop edge, including those left out
+  above.
+
+The parser raises `ValueError` if the DOT graph has no loop-momentum routing, if a
+routing has terms other than the known loop and external momenta, or if a basis
+does not match the routing.
+
 `sampler.parser` accepts `override_lmb_heuristics=false` and
 `gammaloop_directory=""`. These fields are retained in the parser configuration,
 but the current metadata-to-graph-properties path does not consult them. The

@@ -1,6 +1,6 @@
 [package]
 name = "glnis_gammaboard_api"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 [lib]
@@ -9,8 +9,16 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gammalooprs = { git = "https://github.com/alphal00p/gammaloop.git", rev = "2e22d46aae9aa987aada970474cec266976cde5b", package = "gammalooprs" }
-gammaloop_api = { git = "https://github.com/alphal00p/gammaloop.git", rev = "2e22d46aae9aa987aada970474cec266976cde5b", package = "gammaloop-api", default-features = false, features = ["cli"] }
+gammalooprs = { git = "https://github.com/alphal00p/gammaloop.git", rev = "323cf460c33a8e15bbb1e69fd3f3608477e43488", package = "gammalooprs" }
+gammaloop_api = { git = "https://github.com/alphal00p/gammaloop.git", rev = "323cf460c33a8e15bbb1e69fd3f3608477e43488", package = "gammaloop-api", default-features = false, features = ["cli"] }
 pyo3 = { version = "0.28", features = ["extension-module"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Cargo ignores a dependency's own patches: repeat the Symbolica kernel and Typst
+# plugin pinned by GammaLoop's Cargo.lock at the revision above, and update them with it.
+[patch.crates-io]
+symbolica = { git = "https://github.com/symbolica-dev/symbolica", rev = "8eb7c3729d6abefc916decc1bdf0c06536f8af80" }
+numerica = { git = "https://github.com/symbolica-dev/symbolica", rev = "8eb7c3729d6abefc916decc1bdf0c06536f8af80" }
+graphica = { git = "https://github.com/symbolica-dev/symbolica", rev = "8eb7c3729d6abefc916decc1bdf0c06536f8af80" }
+symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }

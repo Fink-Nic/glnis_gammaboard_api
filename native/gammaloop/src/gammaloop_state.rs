@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gammaloop_api::state::{ProcessRef, State, StateFolderKind};
 use gammalooprs::{
+    integrands::process::ProcessIntegrand,
     momentum::ExternalMomenta,
     processes::{DotExportSettings, ProcessCollection},
     settings::{RuntimeSettings, runtime::kinematic::Externals},
@@ -103,7 +104,9 @@ fn load_state_runtime_settings(state_folder: &Path) -> PyResult<RuntimeSettings>
 }
 
 fn model_json_string(state: &State) -> PyResult<String> {
-    serde_json::to_string(&state.model.to_serializable())
+    state
+        .model
+        .to_json()
         .map_err(|err| PyValueError::new_err(format!("failed to serialize GammaLoop model: {err}")))
 }
 
@@ -117,7 +120,16 @@ fn dot_file_string(state: &State, process_id: usize, integrand_name: &str) -> Py
                 "process id {process_id} does not exist in GammaLoop state"
             ))
         })?;
-    let settings = DotExportSettings::default();
+    // The default export writes a generated cross section in FeynKit's format, without the
+    // `lmb_rep` and `lmb_id` routing of each edge. The split one keeps the routing and cuts
+    // each initial-state edge into two external legs.
+    let settings = DotExportSettings {
+        split_xs_by_initial_states: matches!(
+            process.collection,
+            ProcessCollection::CrossSections(_)
+        ),
+        ..DotExportSettings::default()
+    };
     let mut dot_output = String::new();
 
     match &process.collection {
@@ -150,6 +162,56 @@ fn dot_file_string(state: &State, process_id: usize, integrand_name: &str) -> Py
     }
 
     Ok(dot_output)
+}
+
+/// Return a runtime graph's position in [`dot_file_string`] and its generation basis.
+///
+/// The DOT export lists every stored graph. A cross-section integrand keeps only the
+/// supergraphs with a selected Cutkosky cut, numbered compactly.
+///
+/// The basis lists the edges carrying `K(0)`, `K(1)`, ... in this order, which is also the
+/// order of the loop momenta in a momentum-space point. GammaLoop's integrand info marks
+/// the basis with the same edges, but lists them in an order of its own.
+fn dot_graph_id_and_generation_basis(
+    state: &State,
+    process_id: usize,
+    integrand_name: &str,
+    graph_id: usize,
+) -> PyResult<(usize, Vec<usize>)> {
+    let integrand = state
+        .process_list
+        .get_integrand(process_id, integrand_name)
+        .and_then(|resolved| resolved.require_generated())
+        .map_err(|err| PyValueError::new_err(format!("failed to get integrand: {err}")))?;
+    let (dot_graph_id, graph) = match integrand {
+        ProcessIntegrand::Amplitude(amplitude) => (
+            Some(graph_id),
+            amplitude
+                .data
+                .graph_terms
+                .get(graph_id)
+                .map(|term| &term.graph),
+        ),
+        ProcessIntegrand::CrossSection(cross_section) => (
+            cross_section.data.source_graph_ids.get(graph_id).copied(),
+            cross_section
+                .data
+                .graph_terms
+                .get(graph_id)
+                .map(|term| &term.graph),
+        ),
+    };
+    dot_graph_id
+        .zip(graph)
+        .map(|(dot_graph_id, graph)| {
+            let basis = &graph.loop_momentum_basis.loop_edges;
+            (dot_graph_id, basis.iter().map(|edge| edge.0).collect())
+        })
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "runtime graph {graph_id} of '{integrand_name}' has no stored graph"
+            ))
+        })
 }
 
 /// Classify a GammaLoop state folder without loading the full state.
@@ -217,7 +279,8 @@ pub fn parse_state_summary_json(state_folder: PathBuf) -> PyResult<String> {
 ///
 /// The graph-group fields mirror the metadata extracted by Python's
 /// `MetaDataParser`: LMBs are restricted to active multi-channel bases when
-/// present, otherwise all LMBs are returned.
+/// present, otherwise all LMBs are returned. `master_graph_id` is the master graph's
+/// position in `dot_file`. `generation_lmb_edge_ids` is in loop-momentum order.
 #[pyfunction]
 pub fn parse_state_simplified(
     state_folder: PathBuf,
@@ -264,6 +327,12 @@ pub fn parse_state_simplified(
                         graph_group.group_id
                     ))
                 })?;
+            let (master_graph_id, generation_lmb_edge_ids) = dot_graph_id_and_generation_basis(
+                &state,
+                integrand_info.process_id,
+                &integrand_info.integrand_name,
+                master_graph_id,
+            )?;
 
             let mut active_lmb_indices = graph_group
                 .loop_momentum_bases
@@ -274,17 +343,6 @@ pub fn parse_state_simplified(
             if active_lmb_indices.is_empty() {
                 active_lmb_indices = (0..graph_group.loop_momentum_bases.len()).collect();
             }
-            let generation_lmb_edge_ids = graph_group
-                .loop_momentum_bases
-                .iter()
-                .find(|lmb| lmb.matches_generation_basis)
-                .map(|lmb| lmb.edge_ids.clone())
-                .ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "graph group {} does not specify a generation loop momentum basis",
-                        graph_group.group_id
-                    ))
-                })?;
             let loop_momentum_bases_edge_ids = active_lmb_indices
                 .iter()
                 .map(|basis_index| graph_group.loop_momentum_bases[*basis_index].edge_ids.clone())

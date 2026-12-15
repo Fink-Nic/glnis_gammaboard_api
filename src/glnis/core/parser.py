@@ -8,6 +8,8 @@ if TYPE_CHECKING:
     import pydot
     from symbolica import Expression
 
+import numpy as np
+
 from glnis._optional import gammaloop_native, require_gammaloop_dependency
 from glnis.core.mappings import LayeredMapping
 from glnis.utils.types import GraphProperties, dataclass
@@ -82,18 +84,20 @@ class MetaDataParser:
                 graph_group["master_graph_id"],
                 integrand_data["external_momenta"])
             lmbs = graph_group["loop_momentum_bases_edge_ids"]
-            # Map edge_ids to {0, ..., n_edges-1}
-            gl_internal_edge_ids = set(e_id for lmb in lmbs for e_id in lmb)
-            e_id_map: Dict[int, int] = dict()
-            for my_e_id, gl_e_id in enumerate(gl_internal_edge_ids):
-                e_id_map[gl_e_id] = my_e_id
+            generation_lmb = graph_group["generation_lmb_edge_ids"]
+            # Map edge_ids to {0, ..., n_edges-1}. The active LMBs need not cover every edge.
+            e_id_map: Dict[int, int] = {
+                gl_e_id: my_e_id
+                for my_e_id, gl_e_id in enumerate(Dot.get_loop_edge_ids(graph_group["master_graph_id"]))
+            }
 
+            self._check_bases(graph_properties, e_id_map, lmbs, generation_lmb)
             graph_properties.lmb_edges = [
                 [e_id_map[e_id] for e_id in lmb] for lmb in lmbs
             ]
             graph_properties.orientation_ids = graph_group["orientation_ids"]
             graph_properties.orientation_signatures = graph_group["orientation_signatures"]
-            graph_properties.generation_lmb_edges = [e_id_map[e_id] for e_id in graph_group["generation_lmb_edge_ids"]]
+            graph_properties.generation_lmb_edges = [e_id_map[e_id] for e_id in generation_lmb]
             graph_properties.e_cm = integrand_data["e_cm"]
             graph_properties.__post_init__()
 
@@ -103,6 +107,29 @@ class MetaDataParser:
             return graph_properties_list
 
         return graph_properties_list[0]
+
+    @staticmethod
+    def _check_bases(graph_properties: GraphProperties, e_id_map: Dict[int, int],
+                     lmbs: List[List[int]], generation_lmb: List[int]) -> None:
+        """Compare the bases of the generated integrand with the routing in its DOT graph.
+
+        ``GraphProperties`` replaces singular bases with empty transforms, and momenta
+        would come out permuted if the generation edges were not in loop-momentum order.
+        """
+        signature = graph_properties.graph_signature
+        n_loops = signature.shape[1]
+        for lmb in [generation_lmb, *lmbs]:
+            if not set(lmb) <= e_id_map.keys():
+                raise ValueError(f"GammaLoop basis {lmb} contains edges without loop momentum; "
+                                 f"only {list(e_id_map)} carry it")
+            rows = signature[[e_id_map[e_id] for e_id in lmb]]
+            if rows.shape != (n_loops, n_loops) or np.linalg.matrix_rank(rows) < n_loops:
+                raise ValueError(f"GammaLoop edges {lmb} are not a basis of the {n_loops} loop momenta")
+        generation = [e_id_map[e_id] for e_id in generation_lmb]
+        if (signature[generation] != np.eye(n_loops)).any() or np.any(
+                [graph_properties.edge_external_sigs[edge] for edge in generation]):
+            raise ValueError(f"GammaLoop generation edges {generation_lmb} do not carry the loop momenta "
+                             "K(0), K(1), ... of the DOT graph in this order")
 
 
 class ModelParser:
@@ -236,6 +263,15 @@ class DotParser:
 
         return ext_sigs
 
+    def get_loop_edge_ids(self, graph_id: int) -> List[int]:
+        """GammaLoop ids of the loop-momentum edges, in GraphProperties order."""
+        return [
+            int(edge.get("id"))
+            for edge in self.get_dot_graph(graph_id).get_edges()
+            if ":" in edge.get_source() and ":" in edge.get_destination()
+            and "K" in (edge.get("lmb_rep") or "")
+        ]
+
     def get_graph_properties(
         self,
         graph_id: int,
@@ -311,13 +347,18 @@ class DotParser:
         # P: External momenta
         # K: Internal momenta
         # x_, a_: wildcards
-        P, K = S("P", "K")
+        # GammaLoop resolves unqualified DOT names in its own namespace
+        P, K = S("gammalooprs::P", "gammalooprs::K")
         x_, a_ = S("x_", "a_")
 
         # Set up momtrop sampler
         n_loops = len(LMB_EDGES)
+        if not LMB_EDGES or not INT_EDGES:
+            raise ValueError(
+                f"GammaLoop DOT graph {graph.get_name()} has no loop-momentum routing (edge attributes lmb_id "
+                "and lmb_rep). Use the glnis-gammaloop-native version required by this package.")
 
-        graph_externals = sorted([v.get("v_id") for v in EXT_VERTICES])
+        graph_externals = sorted({v.get("v_id") for v in EXT_VERTICES})
         graph_signature = []
         edge_momentum_shifts = []
         edge_src_dst_vertices = []
@@ -333,7 +374,7 @@ class DotParser:
             edge_masses.append(mass)
 
             # LMB representation parsing
-            e: Expression = E(edge.get("lmb_rep")[1:-1])
+            e: Expression = E(edge.get("lmb_rep")[1:-1], default_namespace="gammalooprs")
             e = e.replace(P(x_, a_), P(x_))
             e = e.replace(K(x_, a_), K(x_))
             lmb_sig = [
@@ -345,6 +386,13 @@ class DotParser:
                 float(e.coefficient(P(ext_id)).to_sympy())
                 for ext_id in range(n_ext_mom)
             ]
+            routing = sum((c * K(i) for i, c in enumerate(lmb_sig)), E("0"))
+            routing += sum((int(c) * P(i) for i, c in enumerate(edge_external_sig)), E("0"))
+            if (e - routing).expand() != E("0"):
+                raise ValueError(
+                    f"GammaLoop DOT graph {graph.get_name()}, edge {edge.get('id')}: lmb_rep "
+                    f"{edge.get('lmb_rep')} is not an integer combination of {n_loops} loop momenta K "
+                    f"and {n_ext_mom} external momenta P")
             momentum_shift = [0.0 for _ in range(3)]
             for coeff, ext_mom in zip(edge_external_sig, ext_momenta):
                 for i in range(3):

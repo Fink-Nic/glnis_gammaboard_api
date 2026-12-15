@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "glnis_gammaboard_api"
-version = "0.1.1"
+version = "0.1.2"
 requires-python = ">=3.13, <3.14"
 authors = [ { name = "Nic Fink", email = "nic.fink@students.unibe.ch" } ]
 
@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gammaloop = [
-    "glnis-gammaloop-native==0.1.1",
+    "glnis-gammaloop-native==0.1.2",
     "symbolica==3.0.0",
     "pydot>=3.0",
 ]
