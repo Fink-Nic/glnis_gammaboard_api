@@ -58,6 +58,8 @@ def test_fragmented_signed_and_zero_training(sampler_settings, f64):
     sampler_settings["orchestrator"].update(use_f64=f64)
     sampler_settings["orchestrator"]["loss"]["normalize_across_training_steps"] = True
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), **sampler_settings)
+    trained, optimization_step = [], sampler.orchestrator.optimization_step
+    sampler.orchestrator.optimization_step = lambda batch: trained.append(batch) or optimization_step(batch)
     for step in range(2):
         for size in (3, 2, 3):
             batch = sampler.generate(size)
@@ -66,7 +68,9 @@ def test_fragmented_signed_and_zero_training(sampler_settings, f64):
     assert sampler.orchestrator.training_status.result.result.abs_result.mean > 0
     assert sampler.orchestrator.training_status.loss_history[-1] == 0.
     assert all(np.isfinite(loss) for loss in sampler.orchestrator.training_status.loss_history)
-    assert sampler.orchestrator.training_status.generated_samples.dtype == (torch.float64 if f64 else torch.float32)
+    dtype = torch.float64 if f64 else torch.float32
+    assert len(trained) == 2
+    assert all(tensor.dtype == dtype for batch in trained for tensor in (batch.samples, batch.values, batch.densities))
 
 
 def test_constraints_marginalize_singletons_and_holes(sampler_settings):
@@ -92,6 +96,8 @@ def test_continuous_first_discrete_marginal_is_explicitly_unavailable(sampler_se
 
 def test_masked_feedback_preserves_caller_data(sampler_settings):
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2, strata_dims=1), **sampler_settings)
+    trained, step = [], sampler.orchestrator.optimization_step
+    sampler.orchestrator.optimization_step = lambda batch: trained.append(batch) or step(batch)
     sampler.generate(8)
     values = np.arange(1., 9.)
     requested = np.array([0, 1] * 4)
@@ -99,7 +105,7 @@ def test_masked_feedback_preserves_caller_data(sampler_settings):
     feedback = Feedback(values, StratumAssignments(((0,), (1,)), requested, actual))
     sampler.feedback(feedback)
     np.testing.assert_array_equal(values, np.arange(1., 9.))
-    np.testing.assert_array_equal(sampler.orchestrator.training_status.ingested_weights.numpy(), np.where(requested == actual, values, 0))
+    np.testing.assert_array_equal(trained[0].values.numpy(), np.where(requested == actual, values, 0))
 
 
 def test_invalid_feedback_does_not_corrupt_training(sampler_settings):
@@ -107,7 +113,7 @@ def test_invalid_feedback_does_not_corrupt_training(sampler_settings):
     sampler.generate(2)
     with pytest.raises(ValueError, match="exceeds"):
         sampler.feedback(Feedback(np.ones(3)))
-    assert sampler.orchestrator.training_status.num_ingested == 0
+    assert sampler.training_window.num_ingested == 0
     sampler.feedback(Feedback(np.ones(2)))
 
 

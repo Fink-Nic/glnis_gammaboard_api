@@ -1,0 +1,177 @@
+# =============================================================================
+# gammaloop_train_sample.toml with a selectable training strategy: madnis
+# training followed by inference for a gammaloop integrand. Default process is
+# e+e- -> a* -> ttxh @ NLO for the per-graph integrand NLO_F-1 (one group).
+# Requires a sampler with training strategies, optimizer selection and subnet
+# activation selection; `training` defaults to on_policy.
+# =============================================================================
+
+name = '$(run_name:"epem_a_ttxh")_$(integrand_name:"NLO_F-1")_$(seed:0)_$(graph_group:0)'
+target = { kind = "vector", components = '$(target:{ real = -2.50400e-06 })' }
+target_error = '$(target_error:{})'
+
+[replacements]
+run_name = "epem_a_ttxh"
+state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
+integrand_name = "NLO_F-1"
+graph_group = 0
+target = { real = -2.50400e-06 }
+target_error = { real = 1.37720e-07 }
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+seed = 0
+train_steps = 2_000
+train_batch_size = 5_000
+# Keep train_samples >= train_steps * train_batch_size. Set equal for accurate training task progression bar.
+# Buffered replay evaluates train_steps * (train_batch_size - replay.count).
+train_samples = 10_000_000
+sample_samples = 1_000_000_000
+use_gpu = true
+gpu_id = "auto"
+use_f64 = true
+learning_rate = 0.001
+# Optimizer table without params/lr; learning_rate sets the step size.
+optimizer = { kind = "adam" }
+model_batch_size = 32_768
+evaluator_batch_size = 32_768
+max_generation_size = 262_144
+discrete_dims_first = true
+flow_permutations = "log"
+# Used for exchange/random permutations; log derives its block count from dims.
+flow_blocks = 6
+flow_layers = 4
+flow_units = 1024
+# Hidden-layer activation of the coupling subnets. Smooth kinds (silu, gelu,
+# softplus) help thin curved features; see docs/implementation/spline-density-limits.md.
+flow_activation = { kind = "relu" }
+rqs_bins = 10
+rqs_bin_width = 3e-4
+rqs_bin_height = 5e-4
+rqs_bin_derivative = 1e-4
+discrete_embedding_dim = 64
+discrete_feedforward_dim = 64
+discrete_heads = 4
+discrete_layers = 1
+discrete_subnet_layers = 3
+discrete_subnet_units = 64
+loss = { kind = "kl_divergence", threshold = 30.0, normalize_across_training_steps = true, stratified=false, stratum_weights="variance" }
+# T_max defaults to train_steps; scheduler = false disables it.
+scheduler = { kind = "cosineannealing", eta_min = 0.0 }
+# execution = { kind = "eager" }
+# Eager by default. To enable compilation, replace with
+execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph = true, dynamic = true, mode = "default" }, prob = { fullgraph = true, dynamic = false, mode = "default" } }
+# Set either method to false to keep it eager. Static CUDA graphs use
+# sample = { fullgraph = true, dynamic = false, mode = "reduce-overhead" }
+# and the same mode for prob. Shapes/modes may each trigger compilation.
+# Constructor sets options["fallback_random"]=true by default, to enable double precision rng when using compilation
+# GammaBoard currently hardcodes 300 seconds PER REQUEST, with no card override.
+# Compilation is lazy (first generation/feedback), and must fit that deadline.
+# Reuse a persistent TORCHINDUCTOR_CACHE_DIR in the worker environment, or keep
+# eager execution if a cold compilation would exceed it. See docs/usage/gammaboard.md.
+# Training strategy: on_policy, or buffered (replay and/or perturbation) with a
+# sampler that supports it. See docs/configuration/orchestrators.md#training-strategies.
+training = { kind = "on_policy" }
+
+[evaluator]
+kind = "gammaloop"
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
+integrand_name = "$(integrand_name:NLO_F-1)"
+momentum_space = false
+graph_groups = ["$(graph_group:0)"]
+
+[evaluator.preprocessing]
+read_only = true
+commands = []
+
+[[task_queue]]
+name = "train"
+kind = "sample"
+publish_result = false
+stop_condition = { max_samples = "$(train_samples:10_000_000)" }
+accumulator = { config = { kind = "vector", components = ["real", "imag"], training_projection = { kind = "component", name = "real" }, moments = 4 } }
+# For training tasks, prefer the vector accumulator no observable data needs to be a transfered and accumulated in small batches.
+# accumulator = { config = "gammaloop" }
+
+[task_queue.sampler.config]
+kind = "process_sampler"
+command = '$(sampler_command:["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
+cwd = "$resources/.."
+# Domain/evaluator_metadata are provided by GammaBoard, not args.
+
+[task_queue.sampler.config.args]
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_F-1")/graph_group_$(graph_group:0)_seed_$(seed:0).pt'
+
+[task_queue.sampler.config.args.orchestrator]
+kind = "rectangular"
+seed = "$(seed:0)"
+training_steps = "$(train_steps:1_000)"
+training_batch_size = "$(train_batch_size:10_000)"
+max_batch_size = "$(model_batch_size:32_768)"
+use_gpu = "$(use_gpu:true)"
+gpu_id = '$(gpu_id:"auto")'
+use_f64 = "$(use_f64:true)"
+learning_rate = "$(learning_rate:0.001)"
+optimizer = '$(optimizer:{kind="adam"})'
+loss = '$(loss:{ kind = "kl_divergence", threshold = 30.0, normalize_across_training_steps = true, stratified=false, stratum_weights="variance" })'
+scheduler = '$(scheduler:{kind="cosineannealing"})'
+execution = '$(execution:{kind="eager"})'
+training = '$(training:{kind="on_policy"})'
+
+[task_queue.sampler.config.args.module]
+kind = "mixed flow"
+discrete_dims_first = "$(discrete_dims_first:true)"
+
+[task_queue.sampler.config.args.module.flow]
+kind = "coupling"
+permutations = '$(flow_permutations:"log")'
+blocks = "$(flow_blocks:6)"
+# For a fixed dimension, condition_masks can replace the permutation strategy.
+
+[task_queue.sampler.config.args.module.flow.subnet]
+kind = "mlp"
+layers = "$(flow_layers:4)"
+units = "$(flow_units:1024)"
+activation = '$(flow_activation:{kind="relu"})'
+
+[task_queue.sampler.config.args.module.flow.spline]
+kind = "rqs"
+bins = "$(rqs_bins:10)"
+min_bin_width = "$(rqs_bin_width:3e-4)"
+min_bin_height = "$(rqs_bin_height:5e-4)"
+min_bin_derivative = "$(rqs_bin_derivative:1e-4)"
+
+[task_queue.sampler.config.args.module.discrete]
+kind = "transformer"
+embedding_dim = "$(discrete_embedding_dim:64)"
+feedforward_dim = "$(discrete_feedforward_dim:64)"
+heads = "$(discrete_heads:4)"
+layers = "$(discrete_layers:1)"
+
+[task_queue.sampler.config.args.module.discrete.subnet]
+kind = "mlp"
+layers = "$(discrete_subnet_layers:3)"
+units = "$(discrete_subnet_units:64)"
+
+# With momentum_space=false the evaluator already parameterizes the hypercube.
+# For a momentum-space evaluator, enable an appropriate mapping explicitly:
+# [task_queue.sampler.config.args.mapping]
+# input_space = "HCUBE"
+# use_f128 = false
+# layer_cfgs = [{kind="spherical", conformal_scale=1.0}]
+# Graph data is then read from evaluator_metadata by the optional GammaLoop parser.
+
+[task_queue.queue_tuning]
+max_batch_size = "$(evaluator_batch_size:32_768)"
+max_generation_size = "$(max_generation_size:262_144)"
+
+[[task_queue]]
+name = "sample"
+kind = "sample"
+stop_condition = { max_samples = "$(sample_samples:1_000_000_000)" }
+# from_name restores the completed module, optimizer/status and RNG. This is
+# inference because the training horizon is complete; no fresh stage is needed.
+sampler = { from_name = "train" }
+accumulator = { config = "gammaloop" }
+
+[task_queue.queue_tuning]
+max_batch_size = "$(evaluator_batch_size:32_768)"
+max_generation_size = "$(max_generation_size:262_144)"

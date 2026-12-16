@@ -18,9 +18,11 @@ import torch
 from gammaboard_process import Domain, RectangularDomain, Feedback, SampleBatch, GenerationStatus
 from glnis.core.nn.execution import SamplerExecution
 from glnis.core.nn.losses import Loss
+from glnis.core.nn.optimizers import Optimizer
 from glnis.core.nn.sampler_module import RectangularSamplerModule
 from glnis.core.nn.schedulers import Scheduler
-from glnis.utils.types import BuildFromKind, Config, RectangularTrainingStatus
+from glnis.core.nn.training import Proposal, TrainingBatch, TrainingStatus, TrainingStrategy
+from glnis.utils.types import BuildFromKind, Config
 
 
 @dataclass
@@ -54,9 +56,11 @@ class RectangularOrchestratorConfig(OrchestratorConfig):
     use_f64: bool = True
     gpu_id: int | Literal["auto"] = "auto"
     learning_rate: float = 1e-3
+    optimizer: dict = field(default_factory=lambda: {"kind": "adam"})
     loss: dict = field(default_factory=lambda: {"kind": "kl_divergence"})
     scheduler: dict | None = field(default_factory=lambda: {"kind": "cosineannealing"})
     execution: dict = field(default_factory=lambda: {"kind": "eager"})
+    training: dict = field(default_factory=lambda: {"kind": "on_policy"})
 
     def __post_init__(self):
         for name in ("training_steps", "training_batch_size", "max_batch_size"):
@@ -73,20 +77,28 @@ class RectangularOrchestratorConfig(OrchestratorConfig):
             raise ValueError('orchestrator.gpu_id must be "auto" or a nonnegative integer')
         if not np.isfinite(self.learning_rate) or self.learning_rate <= 0:
             raise ValueError("orchestrator.learning_rate must be positive and finite")
-        if not isinstance(
-                self.module_kwargs, dict) or not isinstance(
-                self.loss, dict) or not isinstance(
-                self.execution, dict):
-            raise ValueError("module_kwargs, loss and execution must be configuration tables")
+        tables = (self.module_kwargs, self.optimizer, self.loss, self.execution, self.training)
+        if not all(isinstance(table, dict) for table in tables):
+            raise ValueError("module_kwargs, optimizer, loss, execution and training must be configuration tables")
+        if {"params", "lr"} & set(self.optimizer):
+            raise ValueError("optimizer cannot set params or lr; use orchestrator.learning_rate")
         if self.scheduler is False:
             self.scheduler = None
         if self.scheduler is not None and not isinstance(self.scheduler, dict):
             raise ValueError("scheduler must be a configuration table, false, or None")
         self.module_kwargs = deepcopy(self.module_kwargs)
+        self.optimizer = deepcopy(self.optimizer)
         self.loss = deepcopy(self.loss)
         self.scheduler = deepcopy(self.scheduler)
         self.execution = deepcopy(self.execution)
+        self.training = deepcopy(self.training)
+        try:
+            # Validate options before any module is built; the probe parameter is discarded.
+            Optimizer.from_kwargs(params=[torch.zeros(1, requires_grad=True)], lr=self.learning_rate, **self.optimizer)
+        except TypeError as error:
+            raise ValueError(f"invalid optimizer options: {error}") from error
         SamplerExecution.subclass_for_kind(self.execution.get("kind", SamplerExecution.DEFAULT_KIND))
+        TrainingStrategy.subclass_for_kind(self.training.get("kind", TrainingStrategy.DEFAULT_KIND))
 
 
 @dataclass
@@ -94,6 +106,7 @@ class RectangularOrchestratorSnapshotData:
     module_snapshot: bytes
     optimizer_state: dict | None
     scheduler_state: dict | None = None
+    strategy_state: dict | None = None
 
     def __setstate__(self, state):
         state.pop("training_status", None)  # type: ignore
@@ -121,6 +134,7 @@ class Orchestrator(ABC, BuildFromKind):
     @classmethod
     def from_snapshot(cls, *, snapshot: Any, domain: Domain, **kwargs):
         snapshot = OrchestratorSnapshot(**snapshot) if isinstance(snapshot, dict) else snapshot
+        _publish_prepared(snapshot, unless_destination_newer=True)
         return cls.subclass_for_kind(snapshot.kind)._from_snapshot(domain, snapshot, **kwargs)
 
     @classmethod
@@ -138,6 +152,7 @@ class Orchestrator(ABC, BuildFromKind):
             if source_path.resolve() == stage_path.resolve() or (
                     source_path.is_file() and stage_path.is_file() and source_path.samefile(stage_path)):
                 raise ValueError("stage handoff save_path must differ from source snapshot destination, if provided")
+        _publish_prepared(snapshot, unless_destination_newer=True)
         return cls.subclass_for_kind(snapshot.kind)._from_stage(domain, snapshot, **kwargs)
 
     @classmethod
@@ -156,13 +171,28 @@ class Orchestrator(ABC, BuildFromKind):
     def checkpoint_committed(self, *, snapshot: Any) -> None:
         if not isinstance(snapshot, dict):
             raise ValueError("Orchestrator checkpoint snapshot must be a dict")
-        snapshot = OrchestratorSnapshot(**snapshot)
-        if snapshot.temporary is None:
+        _publish_prepared(OrchestratorSnapshot(**snapshot))
+
+
+def _publish_prepared(snapshot: OrchestratorSnapshot, *, unless_destination_newer: bool = False) -> None:
+    """Move a snapshot's prepared binary to its destination; idempotent.
+
+    GammaBoard may miss an acknowledgement when a worker exits, so restores
+    publish the prepared binary of committed metadata as well. They skip a
+    prepared file older than the destination: older metadata must not replace
+    the binary of a newer, acknowledged checkpoint.
+    """
+    if snapshot.temporary is None:
+        return
+    temporary, destination = Path(snapshot.temporary), Path(snapshot.destination)
+    try:
+        if unless_destination_newer and destination.is_file() and (
+                temporary.stat().st_mtime_ns < destination.stat().st_mtime_ns):
             return
-        temporary = Path(snapshot.temporary)
-        if temporary.is_file():
-            temporary.replace(Path(snapshot.destination))
-            temporary.unlink(missing_ok=True)
+        temporary.replace(destination)
+    except FileNotFoundError:
+        # Already published by an earlier acknowledgement or restore.
+        pass
 
 
 class RectangularOrchestrator(Orchestrator):
@@ -211,34 +241,39 @@ class RectangularOrchestrator(Orchestrator):
         self._proposal_checkpoint = ((snapshot.destination, snapshot.temporary)
                                     if snapshot is not None and snapshot_data is not None and not fresh_training else None)
 
-        # Training status initialization
+        # Training status (JSON progress and statistics) and strategy (window in flight)
         if snapshot is not None and snapshot.training_status is not None and not fresh_training:
-            self.training_status = RectangularTrainingStatus.from_json_dict(snapshot.training_status)
-            if self.training_status.training_batch_size != self.cfg.training_batch_size:
-                raise ValueError("checkpoint training window does not match training_batch_size")
+            self.training_status = TrainingStatus.from_json_dict(snapshot.training_status)
         else:
-            self.training_status = RectangularTrainingStatus(
-                sample_dim=self.domain.continuous_dims + self.num_discrete_dims,
-                training_batch_size=self.cfg.training_batch_size,
+            self.training_status = TrainingStatus(
                 strat_cardinalities=self.domain.discrete_cardinalities[:self.domain.strata_dims],
                 inference=self.cfg.training_steps == 0)
-        self.training_status.to(self.device, self.dtype)
+        self.strategy = TrainingStrategy.from_kwargs(
+            status=self.training_status, batch_size=self.cfg.training_batch_size,
+            sample_dim=self.domain.continuous_dims + self.num_discrete_dims, strata_dims=self.domain.strata_dims,
+            device=self.device, dtype=self.dtype, **self.cfg.training)
 
         # Optimizer and scheduler initialization
         parameters = [p for p in self.module.parameters() if p.requires_grad]
-        self.optimizer = torch.optim.Adam(parameters, lr=self.cfg.learning_rate) if parameters else None
+        self.optimizer = (Optimizer.from_kwargs(params=parameters, lr=self.cfg.learning_rate, **self.cfg.optimizer)
+                          if parameters else None)
         if self.cfg.training_steps and self.optimizer is None:
             raise ValueError("training requires a sampler module with trainable parameters")
-        self.scheduler = (Scheduler.from_kwargs(optimizer=self.optimizer, training_steps=self.cfg.training_steps,
-                                                **self.cfg.scheduler)
-                          if self.cfg.scheduler is not None and self.optimizer is not None else None)
+        # training_steps counts evaluated windows; the scheduler counts optimizer steps.
+        self.scheduler = (Scheduler.from_kwargs(
+            optimizer=self.optimizer, training_steps=self.cfg.training_steps * self.strategy.batches_per_window,
+            **self.cfg.scheduler) if self.cfg.scheduler is not None and self.optimizer is not None else None)
         self.module.train(self.training_status.step < self.cfg.training_steps)
         self.execution = SamplerExecution.from_kwargs(module=self.module, **self.cfg.execution)
+        self.proposal = Proposal(sample=self._sample, prob=self._score,
+                                 split=self.module.split_tensor, join=self.module.join_tensor)
         if snapshot_data is not None and not fresh_training:
             if snapshot_data.optimizer_state is not None and self.optimizer is not None:
                 self.optimizer.load_state_dict(snapshot_data.optimizer_state)
             if snapshot_data.scheduler_state is not None and self.scheduler is not None:
                 self.scheduler.load_state_dict(snapshot_data.scheduler_state)
+            if not self.training_status.inference:
+                self.strategy.load_state_dict(snapshot_data.strategy_state)
 
         # Restore last, after all reconstruction that might consume random numbers.
         if snapshot is not None and not fresh_training:
@@ -256,7 +291,7 @@ class RectangularOrchestrator(Orchestrator):
             return None
         with source_path.open("rb") as stream:
             # Let module/buffer placement and optimizer loading move their own
-            # tensors, preserving Adam's CPU step counters.
+            # tensors, preserving optimizer step counters kept on the CPU.
             data = torch.load(stream, weights_only=False, map_location="cpu")
         if not isinstance(data, RectangularOrchestratorSnapshotData):
             raise ValueError("snapshot data must be RectangularOrchestratorSnapshotData")
@@ -289,13 +324,13 @@ class RectangularOrchestrator(Orchestrator):
             # Prepare inference metadata without changing live state. A failed
             # write must leave the final training save retryable.
             snapshot.training_status["inference"] = True # type: ignore
-            for name in ("generated_samples", "generated_probs", "generated_strata", "ingested_weights"):
-                snapshot.training_status.pop(name, None) # type: ignore
         destination.parent.mkdir(parents=True, exist_ok=True)
         data = RectangularOrchestratorSnapshotData(
             module_snapshot=self.module.snapshot(),
             optimizer_state=self.optimizer.state_dict() if self.optimizer is not None else None,
             scheduler_state=self.scheduler.state_dict() if self.scheduler is not None else None,
+            strategy_state=(None if finish_training or self.training_status.inference
+                            else self.strategy.state_dict()),
         )
         temporary = None
         try:
@@ -346,36 +381,48 @@ class RectangularOrchestrator(Orchestrator):
         weights = np.empty(count, dtype=np.float64)
         for start in range(0, count, self.cfg.max_batch_size):
             size = min(self.cfg.max_batch_size, count - start)
-            if self.execution.cuda_graphs and self.device.type == "cuda":
-                torch.compiler.cudagraph_mark_step_begin()
-            with torch.inference_mode() if self.training_status.inference else torch.no_grad():
-                samples, prob = self.execution.sample(size, return_prob=True)
-            if not torch.isfinite(prob).all() or torch.any(prob <= 0):
-                raise ValueError("sampler returned nonpositive or nonfinite probabilities")
-            if not self.training_status.inference:
-                if self.domain.strata_dims > 0:
-                    disc, _ = self.module.to_disc_cont(samples)
-                    stratum = disc[:, :self.domain.strata_dims].astype(np.int64)
-                else:
-                    stratum = None
-                self.training_status.add_generation_data(samples, prob, stratum)
+            if self.training_status.inference:
+                samples, density = self._sample(size)
+            else:
+                # The strategy retains training draws and returns the density
+                # each point was actually drawn from.
+                samples, density = self.strategy.generate(self.proposal, size)
             discrete[start:start + size], continuous[start:start + size] = self.module.to_disc_cont(samples)
-            weights[start:start + size] = 1 / prob.numpy(force=True)
+            weights[start:start + size] = 1 / density.numpy(force=True)
         return SampleBatch(xs_continuous=continuous, xs_discrete=discrete, weights=weights,
                            training_remaining=None if self.training_status.inference else remaining)
 
-    def optimization_step(self) -> None:
+    def _sample(self, size: int) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.execution.cuda_graphs and self.device.type == "cuda":
+            torch.compiler.cudagraph_mark_step_begin()
+        with torch.inference_mode() if self.training_status.inference else torch.no_grad():
+            samples, prob = self.execution.sample(size, return_prob=True)
+        if not torch.isfinite(prob).all() or torch.any(prob <= 0):
+            raise ValueError("sampler returned nonpositive or nonfinite probabilities")
+        return samples, prob
+
+    def _score(self, samples: torch.Tensor) -> torch.Tensor:
+        # Evaluated in eager because the perturbed replays differ in batch size for fragmented generation windows, 
+        # which triggers recompilation for `dynamic=False`.
+        with torch.no_grad():
+            prob = self.module.prob(samples)
+        if not torch.isfinite(prob).all() or torch.any(prob <= 0):
+            raise ValueError("sampler returned nonpositive or nonfinite probabilities")
+        return prob
+
+    def optimization_step(self, batch: TrainingBatch) -> tuple[float | None, torch.Tensor | None]:
+        """Take one optimizer step on a batch; return its loss and the scored densities."""
         if self.optimizer is None:
             raise ValueError("optimization requires a sampler module with trainable parameters")
         self.optimizer.zero_grad()
-        last_loss = None
-        if not torch.any(self.training_status.ingested_weights):
+        last_loss, q_test = None, None
+        if not torch.any(batch.values):
             last_loss = 0.0
         else:
             if self.execution.cuda_graphs and self.device.type == "cuda":
                 torch.compiler.cudagraph_mark_step_begin()
-            q_test = self.execution.prob(self.training_status.generated_samples)
-            loss = self.loss_function(self.training_status, q_test)
+            q_test = self.execution.prob(batch.samples)
+            loss = self.loss_function(batch, q_test, self.training_status.result) # type: ignore
             if not torch.isfinite(loss).item():
                 warnings.warn("nonfinite batch loss: skipping optimization", RuntimeWarning)
             else:
@@ -387,19 +434,29 @@ class RectangularOrchestrator(Orchestrator):
                         self.scheduler.step()
                 else:
                     warnings.warn("nonfinite batch gradients: skipping optimization", RuntimeWarning)
-        self.training_status.finish_step(last_loss)
+        return last_loss, None if q_test is None else q_test.detach()
+
+    def _train_window(self) -> None:
+        losses = []
+        for batch in self.strategy.batches():
+            loss, q_test = self.optimization_step(batch)
+            losses.append(loss)
+            self.strategy.observe(batch, q_test)
+        # A window records the mean loss of its completed optimizer steps.
+        completed = [loss for loss in losses if loss is not None]
+        self.strategy.finish_window(sum(completed) / len(completed) if completed else None)
         if self.training_status.step >= self.cfg.training_steps:
             self.module.eval()
-            self.optimizer.zero_grad(set_to_none=True)
+            if self.optimizer is not None:
+                self.optimizer.zero_grad(set_to_none=True)
             del self.optimizer
             self.optimizer = None
 
     def feedback(self, feedback: Feedback) -> None:
         if self.training_status.step >= self.cfg.training_steps:
             return
-        self.training_status.add_feedback_data(np.asarray(feedback.values))
-        if self.training_status.test_ready_for_training():
-            self.optimization_step()
+        if self.strategy.add_feedback(np.asarray(feedback.values)):
+            self._train_window()
 
     def pdf(self, xs_discrete: NDArray, xs_continuous: NDArray, c: NDArray | None = None):
         result = self.module.pdf(xs_discrete, xs_continuous, c)
@@ -412,7 +469,7 @@ class RectangularOrchestrator(Orchestrator):
         if self.training_status.inference:
             return self.cfg.max_batch_size
         if self.training_status.step < self.cfg.training_steps:
-            remaining = self.cfg.training_batch_size - self.training_status.num_generated
+            remaining = self.strategy.remaining()
             if remaining > 0:
                 return remaining
             return GenerationStatus.WAITING
@@ -430,11 +487,12 @@ class RectangularOrchestrator(Orchestrator):
             raise ValueError("Inference requires completed training")
         self.module.eval()
         self.training_status.set_inference()
+        self.strategy.set_inference()
 
     def diagnostics(self):
         status = self.training_status
         return {"step": status.step, "last_loss": status.last_loss,
-                "trained_samples": status.total_trained_samples}
+                "trained_samples": status.total_trained_samples, **self.strategy.diagnostics()}
 
     def _get_device(self) -> torch.device:
         if self.cfg.use_gpu and torch.cuda.is_available():

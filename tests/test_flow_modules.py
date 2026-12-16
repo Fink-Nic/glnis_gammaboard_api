@@ -8,7 +8,7 @@ import torch
 from gammaboard_process import RectangularDomain
 from glnis.core.nn.flow.discrete_flow import DiscreteTransformer
 from glnis.core.nn.flow.continuous_flow import Flow
-from glnis.core.nn.flow.subnet_constructor import MLP, MLP_fully_conditioned
+from glnis.core.nn.flow.subnet_constructor import MLP, MLP_fully_conditioned, StackedMLP
 from glnis.core.nn.sampler_module import MixedFlow
 
 
@@ -42,11 +42,12 @@ def test_transformer_generation_equals_probability_and_prefix_sums(dimensions, c
 
 @pytest.mark.parametrize("subnet", ["mlp", "mlp fully conditioned"])
 @pytest.mark.parametrize("discrete_first", [True, False])
-def test_mixed_flow_external_conditioning(sampler_settings, subnet, discrete_first):
+@pytest.mark.parametrize("activation", [{"kind": "relu"}, {"kind": "silu"}])
+def test_mixed_flow_external_conditioning(sampler_settings, subnet, discrete_first, activation):
     settings = sampler_settings["module"]
     settings.pop("kind")
-    settings["flow"]["subnet"]["kind"] = subnet
-    settings["discrete"]["subnet"]["kind"] = subnet
+    settings["flow"]["subnet"].update(kind=subnet, activation=activation)
+    settings["discrete"]["subnet"].update(kind=subnet, activation=activation)
     model = MixedFlow(domain=RectangularDomain((2, 3), 2), dims_c=2,
                       discrete_dims_first=discrete_first, **settings)
     condition = torch.randn(5, 2)
@@ -76,3 +77,37 @@ def test_continuous_flow_roundtrip_and_support(dims):
         outside = torch.ones((1, dims)) * 2
         assert flow.prob(outside).item() == 0.
         assert torch.isfinite(flow.prob(torch.ones((1, dims)))).all()
+
+
+
+@pytest.mark.parametrize("settings, module", [
+    ({}, torch.nn.ReLU),
+    ({"kind": "relu"}, torch.nn.ReLU),
+    ({"kind": "leaky_relu", "negative_slope": .2}, torch.nn.LeakyReLU),
+    ({"kind": "gelu", "approximate": "tanh"}, torch.nn.GELU),
+    ({"kind": "silu"}, torch.nn.SiLU),
+    ({"kind": "softplus", "beta": 2.}, torch.nn.Softplus),
+    ({"kind": "tanh"}, torch.nn.Tanh),
+])
+def test_subnet_activation_is_selected_by_configuration(settings, module):
+    config = {} if not settings else {"activation": settings}
+    original = {key: dict(value) for key, value in config.items()}
+    subnets = [MLP(3, 1, 4, layers=3, units=5, **config),
+               MLP_fully_conditioned(3, 1, 4, layers=3, units=5, **config),
+               StackedMLP(3, 1, 4, channels=2, layers=3, units=5, **config)]
+    assert config == original
+    activations = [m for subnet in subnets for m in subnet.modules() if isinstance(m, module)]
+    assert len(activations) == 4  # two hidden layers in MLP, one shared module in each other subnet
+    x = torch.linspace(-2, 2, 7)
+    torch.testing.assert_close(activations[0](x), module(**{k: v for k, v in settings.items() if k != "kind"})(x))
+    assert all(sum(p.numel() for p in a.parameters()) == 0 for a in activations)
+
+
+@pytest.mark.parametrize("settings, error", [
+    ({"kind": "missing"}, "Unknown kind"),
+    ({"kind": "relu", "beta": 2.}, "activation"),
+    ("silu", "configuration table"),
+])
+def test_invalid_subnet_activation_is_rejected(settings, error):
+    with pytest.raises(ValueError, match=error):
+        MLP(3, 1, 4, activation=settings)

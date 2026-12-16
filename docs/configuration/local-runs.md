@@ -9,7 +9,7 @@ Sources: [run configuration](../../src/glnis/core/config.py),
 
 ## Integrands
 
-The local factory's `kind` values are `gaussian`, `sine`, and `ghostbumps`.
+The local factory's `kind` values are `gaussian`, `sine`, `ghostbumps`, and `shell`.
 These names differ from the descriptive `KIND` attributes on the integrand
 classes. All integrands return one unweighted real or complex value per sample;
 their discrete axes use counting measure.
@@ -24,12 +24,27 @@ their discrete axes use counting measure.
 | `sine` | `omega` | `1` | Integer frequency |
 | `sine` | `offset` | `0.0` | Constant offset |
 | `ghostbumps` | `centers` | `[[0.75, 0.75], [0.25, 0.25]]` | Nonempty matrix; columns determine continuous dimension |
-| `ghostbumps` | `sigma` | `0.15` | Positive width |
+| `ghostbumps` | `sigma` | `0.15` | Positive width, or one positive width per center |
+| `ghostbumps` | `amplitude` | `1.0` | Real amplitude, or one amplitude per center |
+| `shell` | `continuous_dims` | `2` | Positive dimension |
+| `shell` | `radius` | `0.3` | Nonnegative sphere radius |
+| `shell` | `width` | `0.01` | Positive radial Gaussian width |
+| `shell` | `center` | `0.5` | Shared coordinate or one coordinate per dimension |
 
 Multiple Gaussian widths add one discrete component axis. Components share the
 sum of their unnormalized integrals as normalization, so the total integral is
 one over all real coordinates. A unit-cube Gaussian run has no automatic unit
-target. Sine's unit-cube reference integral is its offset.
+target. Sine's unit-cube reference integral is its offset. `ghostbumps` has
+no automatic target either; its Python `unit_cube_integral()` returns the exact
+unit-cube value. A broad bump with a narrow, comparable-mass bump is a small
+sparse-feature test.
+
+`shell` is `exp(-(|x - center| - radius)² / (2 width²))`, normalized exactly to
+one over all real coordinates. It is a thin feature along a curved surface, so a
+proposal must follow a sphere rather than a coordinate axis; the required
+concentration grows like `1 / width`. It has no automatic target. On the unit
+cube its integral is one up to the mass beyond the nearest face, which the
+Python `mass_outside_unit_cube_bound()` bounds from above.
 
 Every integrand accepts an optional `[integrand.target]` table with `n_points`,
 `total_time`, and `{real,imag,abs_real,abs_imag}_{mean,error}` values. Errors and

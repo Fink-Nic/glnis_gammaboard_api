@@ -1,0 +1,116 @@
+# Training-strategy comparison on one ttH@NLO diagram: F.1+F.1bar (integrand
+# NLO_F-1), the least precise row (5.5%) of Table 7 in 2203.11038.
+#
+# Four children train the same flow from the same seed and differ only in their
+# training strategy (docs/configuration/orchestrators.md#training-strategies):
+#   on-policy         every window evaluates 5000 proposal draws
+#   exact replay      every optimizer step adds 2500 replayed buffer points
+#   perturbed replay  1000 of the 5000 evaluated points are drawn around
+#                     high-priority buffer points
+#   mixed replay      both of the above
+# Replay children use train_batch_size = 5000 + replay.count, so every child
+# evaluates 5000 points in each of the same 2000 windows. Integrand budgets,
+# optimizer steps and learning-rate schedules therefore match.
+# Each child then samples sample_samples points in inference; compare the
+# children's inference errors and pulls at equal sample counts. The on-policy
+# child repeats the settings of F.1 in epem_a_ttxh_NLO_campaign.toml (seed 11).
+#
+# The coefficients average the four estimates of the same integral, so the
+# campaign target is the F.1 row. Every child gets its full budget under
+# max_total_samples; allocation only orders the work.
+#
+# The children use gammaloop_train_sample_buffered.toml, which forwards
+# `training` to the sampler; sampler_command must start a sampler with training
+# strategies. A child template without that forwarding would ignore the setting
+# and train every child on-policy. graph_group = 0 selects the only group of the
+# per-graph integrand.
+
+kind = "integration_campaign"
+name = "epem-a-ttxh-NLO-F1-buffered-training-campaign"
+target = { kind = "vector", components = { real = -2.50400e-06 } }
+target_error = { real = 1.37720e-07 }
+
+[replacements]
+state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
+
+[child_replacements]
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
+integrand_name = "NLO_F-1"
+graph_group = 0
+target = { real = -2.50400e-06 }
+target_error = { real = 1.37720e-07 }
+seed = 11
+train_steps = 2_000
+train_samples = 10_000_000
+sample_samples = 100_000_000
+
+[child_run]
+file = "gammaboard_nis/gammaloop_train_sample_buffered.toml"
+
+[stop_condition]
+# 4 x (10M training + 100M inference) samples.
+max_total_samples = 450_000_000
+
+[allocation]
+max_active_runs = 4
+min_evaluators_per_run = 24
+min_samples_per_child = 30_000_000
+allocation_window_samples = 10_000_000
+
+# Evaluated training points: train_steps * (train_batch_size - replay.count).
+
+[[children]]
+name = "F.1 on-policy"
+coefficient = 0.25
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_on_policy"
+train_batch_size = 5_000
+training = { kind = "on_policy" }
+
+[[children]]
+name = "F.1 exact replay"
+coefficient = 0.25
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_exact_replay"
+train_batch_size = 7_500
+
+[children.replacements.training]
+kind = "buffered"
+capacity = 50_000
+max_age = 10
+eviction = "fifo"
+replay = { count = 2_500, selection = "prioritized", priority_exponent = 1.0, uniform_floor = 0.05, steps = 0 }
+
+[[children]]
+name = "F.1 perturbed replay"
+coefficient = 0.25
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_perturbed_replay"
+train_batch_size = 5_000
+
+[children.replacements.training]
+kind = "buffered"
+capacity = 50_000
+max_age = 10
+eviction = "fifo"
+perturb = { count = 1_000, anchors = 64, kernel = { kind = "truncated_normal", bandwidth = 0.02 } }
+
+[[children]]
+name = "F.1 mixed replay"
+coefficient = 0.25
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_mixed_replay"
+train_batch_size = 7_500
+
+[children.replacements.training]
+kind = "buffered"
+capacity = 50_000
+max_age = 10
+eviction = "fifo"
+replay = { count = 2_500, selection = "prioritized", priority_exponent = 1.0, uniform_floor = 0.05, steps = 0 }
+perturb = { count = 1_000, anchors = 64, kernel = { kind = "truncated_normal", bandwidth = 0.02 } }

@@ -10,13 +10,20 @@ Sources: [adapter snapshots](../../src/gammaboard_sampler.py),
 in a temporary file beside that destination and returns JSON-safe metadata.
 After the metadata is saved, `sampler.checkpoint_committed(snapshot=snapshot)`
 atomically replaces the destination with the prepared file. GammaBoard sends
-this acknowledgement; direct Python callers must send it themselves.
+this acknowledgement; direct Python callers must send it themselves. Repeated
+acknowledgements are harmless.
+
+GammaBoard may miss the acknowledgement when a worker exits after the metadata
+was committed. `from_snapshot()` and `from_stage()` therefore publish a prepared
+file that the metadata still names before reading the destination. They skip a
+prepared file older than the destination, so restoring older metadata never
+replaces the binary of a newer acknowledged checkpoint.
 
 | Location | Contents |
 | --- | --- |
 | Adapter metadata | Adapter kind/configuration, public domain, orchestrator snapshot reference, pending mapping weights |
-| Orchestrator metadata | Kind, `destination`, prepared `temporary` path, configuration, training buffers/status, CPU and used CUDA RNG states |
-| Binary checkpoint | Serialized module, optimizer state, scheduler state |
+| Orchestrator metadata | Kind, `destination`, prepared `temporary` path, configuration, training status (step, losses, evaluated-sample count, running statistics, inference flag), CPU and used CUDA RNG states |
+| Binary checkpoint | Serialized module, optimizer state, scheduler state, training-strategy state (window in flight, replay buffer) |
 
 The module is serialized with its Python class. Moving or renaming implementation
 classes may require a checkpoint migration. Loading uses PyTorch/pickle and is
@@ -31,7 +38,8 @@ Repeated inference snapshots reuse the prepared file until acknowledgement and
 the published destination afterward. A changed output destination is materialized
 once as well. The final training snapshot switches the live sampler to inference
 only after the write succeeds; a failed write removes its temporary file and can
-be retried without losing training buffers.
+be retried without losing training buffers. The final training snapshot and
+inference snapshots store no training-strategy state.
 
 Mappings are reconstructed from adapter configuration. If their graph data come
 from GammaLoop metadata rather than explicit `graph_properties`, the state and
@@ -54,7 +62,9 @@ restored = GammaBoardSampler.from_snapshot(
 ```
 
 `from_snapshot()` keeps the proposal, optimizer/scheduler states, counters,
-unfinished generation/feedback windows, and pending mapping factors. Outstanding
+unfinished generation/feedback windows, training-strategy state (such as a
+buffered-training replay buffer and the current window's composition), and
+pending mapping factors. Outstanding
 feedback must still arrive in its original order. This supports recovery during
 a partially completed training window.
 
@@ -124,7 +134,9 @@ stage = GammaBoardSampler.from_stage(
 
 A stage keeps compatible proposal parameters and inherits source settings, with
 `init_args` overrides. It creates fresh training buffers, statistics, counters,
-optimizer, scheduler, and a new draw sequence seeded by the effective stage seed.
+optimizer, scheduler, training strategy (with an empty replay buffer), and a new
+draw sequence seeded by the effective stage seed. Stored points are not carried
+over, so a stage may train the proposal on a different integrand.
 Source pending feedback is discarded. It works with a fresh or previously
 trained source proposal. Set `training_steps=0` for an inference stage.
 Set the new stage's `save_path` explicitly to save it. Omitting it creates an
@@ -154,8 +166,9 @@ inherits configuration from the required snapshot metadata.
 JSON metadata, precise continuation, runtime/precision overrides and strict field
 names. [Stage tests](../../tests/test_sampler_stages.py) cover fresh training and
 proposal-only loading; [publication tests](../../tests/test_checkpoint_commit_protocol.py)
-cover atomic writes and artifact reuse. [Training-state tests](../../tests/test_training_status.py)
-cover owned buffers and exact stratified statistics. [Factory tests](../../tests/test_losses_and_schedulers.py)
+cover atomic writes, artifact reuse and missed acknowledgements. [Training-state tests](../../tests/test_training_status.py)
+cover window ownership, partial-window state, the status schema and exact stratified statistics; [strategy tests](../../tests/test_training_strategies.py)
+cover buffered-training restore and stage resets. [Factory tests](../../tests/test_losses_and_schedulers.py)
 cover registered custom components through both lifecycle factories.
 
 The [local aggregator](../usage/local-runs.md#read-only-services) can save and

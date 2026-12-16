@@ -82,7 +82,7 @@ installed backend still fail.
 | Interrupted restore and snapshot schema | [test_sampler_checkpoints.py](../tests/test_sampler_checkpoints.py) |
 | Fresh stages and proposal-only loading | [test_sampler_stages.py](../tests/test_sampler_stages.py) |
 | Checkpoint publication and one artifact per stage | [test_checkpoint_commit_protocol.py](../tests/test_checkpoint_commit_protocol.py) |
-| Training-buffer ownership and exact stratified statistics | [test_training_status.py](../tests/test_training_status.py) |
+| Training-window ownership, status schema and exact stratified statistics | [test_training_status.py](../tests/test_training_status.py) |
 | Sign-stratified Sine loss comparison | [test_stratified_loss_smoke.py](../tests/test_stratified_loss_smoke.py) |
 | Local configuration and execution | [test_aggregator_config.py](../tests/test_aggregator_config.py), [test_sampler_aggregator.py](../tests/test_sampler_aggregator.py) |
 | Comparison/slice behavior | [test_sampler_comparison.py](../tests/test_sampler_comparison.py), [test_slice_plots.py](../tests/test_slice_plots.py) |

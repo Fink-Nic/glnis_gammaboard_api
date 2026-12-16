@@ -351,8 +351,8 @@ class SamplerAggregator:
                 raise RuntimeError("Sampler is waiting for training feedback that this aggregator does not own")
             # Starting mid-window would omit already-generated samples from the
             # step's observables and can make positional feedback ambiguous.
-            status = getattr(self.sampler, "training_status", None)
-            if status is not None and (status.num_generated or status.num_ingested):
+            window = getattr(self.sampler, "training_window", None)
+            if window is not None and (window.num_generated or window.num_ingested):
                 raise ValueError("Training must start at a step boundary")
             pending: dict[int, asyncio.Task] = {}
             step_accumulator: TrainingAccumulator | None = None

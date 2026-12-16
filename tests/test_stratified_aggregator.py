@@ -31,7 +31,8 @@ class ComplexIntegrand:
 class StratifiedSampler:
     def __init__(self, *, steps=2, window=7, maximum=3, multi=False):
         self.cfg = SimpleNamespace(max_batch_size=maximum)
-        self.training_status = SimpleNamespace(step=0, num_generated=0, num_ingested=0, last_loss=0.0)
+        self.training_status = SimpleNamespace(step=0, last_loss=0.0)
+        self.training_window = SimpleNamespace(num_generated=0, num_ingested=0)
         self.steps, self.window, self.multi = steps, window, multi
         self.next_id = 0
         self.draws = []
@@ -45,7 +46,7 @@ class StratifiedSampler:
     def training_samples_remaining(self):
         if self.training_status.step >= self.steps:
             return None
-        return self.window - self.training_status.num_generated
+        return self.window - self.training_window.num_generated
 
     def generate(self, limit):
         remaining = self.training_samples_remaining()
@@ -63,16 +64,16 @@ class StratifiedSampler:
         batch = SampleBatch((ids % 3)[:, None], ids[:, None].astype(float), weights, remaining)
         self.draws.append((ids.copy(), batch, strata.copy()))
         if remaining is not None:
-            self.training_status.num_generated += n
+            self.training_window.num_generated += n
         return batch, strata
 
     def feedback(self, values):
         self.feedback_values.append(np.array(values, copy=True))
-        self.training_status.num_ingested += len(values)
-        if self.training_status.num_ingested == self.window:
-            assert self.training_status.num_generated == self.window
+        self.training_window.num_ingested += len(values)
+        if self.training_window.num_ingested == self.window:
+            assert self.training_window.num_generated == self.window
             self.training_status.step += 1
-            self.training_status.num_generated = self.training_status.num_ingested = 0
+            self.training_window.num_generated = self.training_window.num_ingested = 0
 
     def strat_channel_transform(self, values, strata):
         assert values.ndim == 1

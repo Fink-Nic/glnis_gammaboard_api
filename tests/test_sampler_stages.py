@@ -29,7 +29,7 @@ def test_stage_keeps_proposal_and_resets_training(tmp_path, sampler_settings, gr
     for name, tensor in expected.items():
         torch.testing.assert_close(stage.orchestrator.module.state_dict()[name], tensor, rtol=0, atol=0)
     status = stage.orchestrator.training_status
-    assert status.step == status.num_generated == status.num_ingested == status.total_trained_samples == 0
+    assert status.step == status.total_trained_samples == 0 and stage.training_window is None
     assert status.loss_history == []
     assert status.result.result.result._n == status.result.result.abs_result._n == 0
     assert stage.pending_mapping_weights == []
@@ -44,7 +44,7 @@ def test_stage_keeps_proposal_and_resets_training(tmp_path, sampler_settings, gr
         assert any(not torch.equal(stage.orchestrator.module.state_dict()[name], tensor) for name, tensor in expected.items())
     stage.checkpoint_committed(snapshot=stage.snapshot())
     assert (tmp_path / "stage.pt").exists()
-    assert source.orchestrator.training_status.num_generated == 3
+    assert source.training_window.num_generated == 3
 
 
 def test_stage_overrides_loss_and_disables_scheduler(tmp_path, sampler_settings):

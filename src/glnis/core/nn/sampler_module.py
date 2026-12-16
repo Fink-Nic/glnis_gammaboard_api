@@ -107,6 +107,16 @@ class SamplerModule(ABC, nn.Module, BuildFromKind):
         """
         pass
 
+    @abstractmethod
+    def split_tensor(self, xs: Tensor) -> tuple[Tensor, Tensor]:
+        """Split complete internal points into integer discrete and continuous tensors."""
+        pass
+
+    @abstractmethod
+    def join_tensor(self, xs_discrete: Tensor, xs_continuous: Tensor) -> Tensor:
+        """Pack discrete and continuous tensors as complete internal points; inverse of split_tensor."""
+        pass
+
     def snapshot(self) -> bytes:
         buffer = io.BytesIO()
         torch.save(self, buffer)
@@ -187,7 +197,7 @@ class MixedFlow(RectangularSamplerModule):
         if self.discrete_flow is None:
             return self.continuous_flow.prob(xs, c=c)
 
-        xs_discrete, xs_continuous = self._to_disc_cont_tensor(xs)
+        xs_discrete, xs_continuous = self.split_tensor(xs)
         
         if self.cfg.discrete_dims_first:
             prob_discrete = self.discrete_flow.prob(xs_discrete, c=c)
@@ -269,12 +279,14 @@ class MixedFlow(RectangularSamplerModule):
 
     def to_disc_cont(self, xs: Tensor) -> tuple[NDArray, NDArray]:
         """Split a sampled tensor into discrete and continuous parts based on the flow's configuration."""
-        xs_discrete, xs_continuous = self._to_disc_cont_tensor(xs)
+        xs_discrete, xs_continuous = self.split_tensor(xs)
         return xs_discrete.numpy(force=True), xs_continuous.numpy(force=True)
 
     def pdf(self, xs_discrete: NDArray, xs_continuous: NDArray, c: NDArray | None = None) -> NDArray | None:
         with torch.no_grad():
-            xs_tensor = self._to_xs_tensor(xs_discrete, xs_continuous)
+            xs_discrete = torch.as_tensor(xs_discrete, device=self.dummy.device, dtype=torch.int64)
+            xs_continuous = torch.as_tensor(xs_continuous, device=self.dummy.device, dtype=self.dummy.dtype)
+            xs_tensor = self.join_tensor(xs_discrete, xs_continuous)
             if c is not None:
                 c = torch.as_tensor(c, device=self.dummy.device, dtype=self.dummy.dtype)
             probs = self.prob(xs_tensor, c=c)
@@ -293,7 +305,7 @@ class MixedFlow(RectangularSamplerModule):
             res = self.discrete_flow.discrete_mass(subspace, c=c)
         return res[0].item() if res is not None else None
 
-    def _to_disc_cont_tensor(self, xs: Tensor) -> tuple[Tensor, Tensor]:
+    def split_tensor(self, xs: Tensor) -> tuple[Tensor, Tensor]:
         """Split a sampled tensor into discrete and continuous parts based on the flow's configuration."""
         if self.discrete_flow is None:
             return torch.empty((xs.shape[0], 0), device=xs.device, dtype=torch.int64), xs
@@ -303,15 +315,14 @@ class MixedFlow(RectangularSamplerModule):
             xs_continuous, xs_discrete = xs.tensor_split([self.continuous_flow.dims_in], dim=1)
         return xs_discrete.long(), xs_continuous
 
-    def _to_xs_tensor(self, xs_discrete: NDArray, xs_continuous: NDArray) -> Tensor:
-        """Combine discrete and continuous tensors into a single tensor based on the flow's configuration."""
+    def join_tensor(self, xs_discrete: Tensor, xs_continuous: Tensor) -> Tensor:
+        """Pack discrete indices and continuous coordinates as complete internal points."""
         if self.discrete_flow is None:
-            return torch.as_tensor(xs_continuous, device=self.dummy.device, dtype=self.dummy.dtype)
+            return xs_continuous
+        xs_discrete = xs_discrete.to(xs_continuous.dtype)
         if self.cfg.discrete_dims_first:
-            xs = np.hstack([xs_discrete, xs_continuous])
-        else:
-            xs = np.hstack([xs_continuous, xs_discrete])
-        return torch.as_tensor(xs, device=self.dummy.device, dtype=self.dummy.dtype)
+            return torch.cat((xs_discrete, xs_continuous), dim=1)
+        return torch.cat((xs_continuous, xs_discrete), dim=1)
 
     def _encode_discrete(self, indices: torch.Tensor) -> torch.Tensor:
         # Each cardinality is fixed by the domain. Separate one-hot blocks avoid

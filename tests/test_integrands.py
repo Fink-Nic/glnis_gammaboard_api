@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from math import erf, sqrt
+from math import erf, gamma, pi, sqrt
 
 import numpy as np
 import pytest
 
-from glnis.core.integrand import GaussianIntegrand, GhostBumpsIntegrand, Integrand, SineIntegrand
+from glnis.core.integrand import (
+    GaussianIntegrand, GhostBumpsIntegrand, Integrand, ShellIntegrand, SineIntegrand,
+)
 
 
 def test_gaussian_component_offsets_and_inputs_are_unchanged() -> None:
@@ -71,7 +73,73 @@ def test_ghostbumps_defaults_and_dimension_inference() -> None:
     np.testing.assert_allclose(one_dimensional([[0.5]]), [2 * np.exp(-0.5)])
 
 
-@pytest.mark.parametrize("integrand", [GaussianIntegrand(2), SineIntegrand(2), GhostBumpsIntegrand()])
+def test_ghostbumps_per_center_widths_amplitudes_and_exact_cube_integral() -> None:
+    integrand = GhostBumpsIntegrand(centers=[[.3, .6], [.9, .05]], sigma=[.2, .03], amplitude=[1., 40.])
+    np.testing.assert_allclose(integrand([[.9, .05], [.3, .6]]),
+                               [40 + np.exp(-0.5 * (.6 ** 2 + .55 ** 2) / .2 ** 2),
+                                1 + 40 * np.exp(-0.5 * (.6 ** 2 + .55 ** 2) / .03 ** 2)])
+    nodes, weights = np.polynomial.legendre.leggauss(600)
+    nodes, weights = (nodes + 1) / 2, weights / 2
+    grid = np.column_stack([coordinate.ravel() for coordinate in np.meshgrid(nodes, nodes)])
+    quadrature = np.outer(weights, weights).ravel() @ integrand(grid)
+    assert integrand.unit_cube_integral() == pytest.approx(quadrature, rel=1e-12)
+    assert integrand.target is None
+    shared = GhostBumpsIntegrand(centers=[[0.], [1.]], sigma=.5, amplitude=2.)
+    np.testing.assert_allclose(shared([[0.5]]), [4 * np.exp(-0.5)])
+
+
+@pytest.mark.parametrize("settings, error", [
+    ({"sigma": [.1]}, "one value per center"),
+    ({"sigma": [.1, 0.]}, "positive"),
+    ({"amplitude": [1., 2., 3.]}, "one value per center"),
+    ({"amplitude": np.inf}, "finite"),
+])
+def test_ghostbumps_rejects_invalid_per_center_settings(settings, error) -> None:
+    with pytest.raises(ValueError, match=error):
+        GhostBumpsIntegrand(**settings)
+
+
+@pytest.mark.parametrize("dims, radius, width", [
+    (1, .3, .02), (2, .3, .02), (3, .3, .02), (6, .3, 1e-3), (9, .3, .02), (3, 0., .1), (4, .05, .1),
+])
+def test_shell_is_normalized_over_all_real_coordinates(dims, radius, width) -> None:
+    # The shell is radial: its integral is the surface area times a ray integral.
+    integrand = ShellIntegrand(dims, radius=radius, width=width, center=.5)
+    distance = np.linspace(0, radius + 40 * width, 400_001)
+    points = np.full((len(distance), dims), .5)
+    points[:, 0] += distance
+    surface = 2 * pi ** (dims / 2) / gamma(dims / 2)
+    total = surface * np.trapezoid(integrand(points) * distance ** (dims - 1), distance)
+    assert total == pytest.approx(1, rel=1e-12)
+
+
+def test_shell_unit_cube_integral_and_outside_mass_bound() -> None:
+    edges = np.linspace(0, 1, 2001)
+    middle = (edges[1:] + edges[:-1]) / 2
+    grid = np.stack(np.meshgrid(middle, middle, indexing="ij"), axis=-1).reshape(-1, 2)
+    inside = ShellIntegrand(2, radius=.3, width=.02, center=[.5, .45])
+    assert inside.mass_outside_unit_cube_bound() < 1e-12
+    assert inside(grid).mean() == pytest.approx(1, abs=1e-9)
+    crossing = ShellIntegrand(2, radius=.3, width=.02, center=[.2, .5])
+    outside = 1 - crossing(grid).mean()
+    assert .1 < outside <= crossing.mass_outside_unit_cube_bound() < 1
+    assert ShellIntegrand(2, center=[1.2, .5]).mass_outside_unit_cube_bound() == 1
+
+
+def test_shell_depends_only_on_distance_to_the_center() -> None:
+    integrand = ShellIntegrand(3, radius=.25, width=.01, center=[.4, .5, .6])
+    direction = np.random.default_rng(0).normal(size=(5, 3))
+    direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+    points = integrand.center + .26 * direction
+    original = points.copy()
+    values = integrand(points)
+    np.testing.assert_allclose(values, values[0], rtol=1e-13)
+    np.testing.assert_array_equal(points, original)
+    assert values[0] < integrand(integrand.center[None] + [[.25, 0., 0.]])[0]
+
+
+@pytest.mark.parametrize("integrand", [GaussianIntegrand(2), SineIntegrand(2), GhostBumpsIntegrand(),
+                                       ShellIntegrand(2)])
 def test_empty_batches_have_consistent_shape(integrand) -> None:
     assert integrand(np.empty((0, 2))).shape == (0,)
 
@@ -93,6 +161,10 @@ def test_empty_batches_have_consistent_shape(integrand) -> None:
         ({"kind": "gaussian", "continuous_dims": 2, "const_f": "yes"}, "boolean"),
         ({"kind": "ghostbumps", "centers": []}, "centers"),
         ({"kind": "ghostbumps", "sigma": -1}, "positive"),
+        ({"kind": "shell", "width": 0}, "positive"),
+        ({"kind": "shell", "radius": -0.1}, "nonnegative"),
+        ({"kind": "shell", "continuous_dims": 3, "center": [0.5, 0.5]}, "center"),
+        ({"kind": "shell", "sigma": 0.1}, "sigma"),
         ({"kind": "sine", "target": {"typo": 1}}, "target"),
     ],
 )

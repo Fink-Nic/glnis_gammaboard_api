@@ -30,6 +30,8 @@ GammaBoard process arguments from the outer tables in local TOML files.
 - [Sampling and feedback](implementation/sampling-and-feedback.md): array shapes,
   coordinate conventions, training windows, and strata.
 - [Mappings](implementation/mappings.md): Jacobians, integration weights, and PDFs.
+- [Spline density limits](implementation/spline-density-limits.md): densities one
+  RQS layer and a stack of layers can represent, and what keeps training below them.
 - [Checkpoints and stages](implementation/checkpoints-and-stages.md): exact recovery
   versus a fresh training run on a retained proposal.
 - [Extending components](implementation/extending.md): registration and implementation contracts.

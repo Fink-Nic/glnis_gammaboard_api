@@ -1,5 +1,8 @@
 import math
 from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import field
+from typing import Literal
 
 import torch
 import torch.nn as nn
@@ -9,6 +12,58 @@ from glnis.core.config import dataclass
 from abc import ABC, abstractmethod
 
 from glnis.utils.types import BuildFromKind, Config
+
+
+class Activation(nn.Module, BuildFromKind):
+    """Elementwise subnet activation selected by configuration ``kind``.
+
+    Implementations are the corresponding stateless PyTorch modules, so they
+    add no parameters and compile like the built-in modules.
+    """
+    KIND = "activation base"
+    DEFAULT_KIND = "relu"
+
+
+class ReLU(nn.ReLU, Activation):
+    KIND = "relu"
+
+    def __init__(self):
+        super().__init__()
+
+
+class LeakyReLU(nn.LeakyReLU, Activation):
+    KIND = "leaky_relu"
+
+    def __init__(self, negative_slope: float = 0.01):
+        super().__init__(negative_slope=negative_slope)
+
+
+class GELU(nn.GELU, Activation):
+    KIND = "gelu"
+
+    def __init__(self, approximate: Literal["none", "tanh"] = "none"):
+        super().__init__(approximate=approximate)
+
+
+class SiLU(nn.SiLU, Activation):
+    KIND = "silu"
+
+    def __init__(self):
+        super().__init__()
+
+
+class Softplus(nn.Softplus, Activation):
+    KIND = "softplus"
+
+    def __init__(self, beta: float = 1.0, threshold: float = 20.0):
+        super().__init__(beta=beta, threshold=threshold)
+
+
+class Tanh(nn.Tanh, Activation):
+    KIND = "tanh"
+
+    def __init__(self):
+        super().__init__()
 
 
 class SubnetConstructor(nn.Module, BuildFromKind):
@@ -36,6 +91,19 @@ class SubnetConstructor(nn.Module, BuildFromKind):
 class MLPConfig(Config):
     layers: int = 3
     units: int = 128
+    activation: dict = field(default_factory=lambda: {"kind": Activation.DEFAULT_KIND})
+
+    def __post_init__(self):
+        if not isinstance(self.activation, dict):
+            raise ValueError("subnet.activation must be a configuration table")
+        self.activation = deepcopy(self.activation)
+        try:
+            self.build_activation()
+        except TypeError as error:
+            raise ValueError(f"invalid subnet.activation options: {error}") from error
+
+    def build_activation(self) -> Activation:
+        return Activation.from_kwargs(**self.activation)
 
 
 class MLP(SubnetConstructor):
@@ -50,7 +118,6 @@ class MLP(SubnetConstructor):
         features_in: int,
         features_c: int,
         features_out: int,
-        activation: Callable[[], nn.Module] = nn.ReLU,
         layer_constructor: Callable[[int, int], nn.Module] = nn.Linear,
         **kwargs
     ):
@@ -60,7 +127,7 @@ class MLP(SubnetConstructor):
             features_out: number of output features
             layers: number of layers
             units: number of hidden nodes
-            activation: function that builds a nn.Module used as activation function
+            activation: activation configuration table, ``{kind = "relu"}`` by default
             layer_construction: function used to construct the network layers, given the number of
                 input and output features
         """
@@ -70,7 +137,7 @@ class MLP(SubnetConstructor):
         input_dim = self.input_dim
         for i in range(self.cfg.layers - 1):
             layer_list.append(layer_constructor(input_dim, self.cfg.units))
-            layer_list.append(activation())
+            layer_list.append(self.cfg.build_activation())
             input_dim = self.cfg.units
         layer_list.append(layer_constructor(input_dim, self.features_out))
         nn.init.zeros_(layer_list[-1].weight)
@@ -102,7 +169,6 @@ class MLP_fully_conditioned(SubnetConstructor):
         features_in: int,
         features_c: int,
         features_out: int,
-        activation: Callable[[], nn.Module] = nn.ReLU,
         layer_constructor: Callable[[int, int], nn.Module] = nn.Linear,
         **kwargs
     ):
@@ -112,13 +178,13 @@ class MLP_fully_conditioned(SubnetConstructor):
             features_out: number of output features
             layers: number of layers
             units: number of hidden nodes
-            activation: function that builds a nn.Module used as activation function
+            activation: activation configuration table, ``{kind = "relu"}`` by default
             layer_construction: function used to construct the network layers, given the number of
                 input and output features
         """
         super().__init__(features_in, features_c, features_out)
         self.cfg = MLPConfig.from_kwargs(**kwargs)
-        self.activation = activation()
+        self.activation = self.cfg.build_activation()
 
         # Track linear layers cleanly using nn.ModuleList
         self.linears = nn.ModuleList()
@@ -168,7 +234,6 @@ class StackedMLP(SubnetConstructor):
         features_c: int,
         features_out: int,
         channels: int,
-        activation: Callable[[], nn.Module] = nn.ReLU,
         layer_constructor: Callable[[int, int], nn.Module] = nn.Linear,
         **kwargs
     ):
@@ -179,14 +244,14 @@ class StackedMLP(SubnetConstructor):
             channels: number of channels
             layers: number of layers
             units: number of hidden nodes
-            activation: function that builds a nn.Module used as activation function
+            activation: activation configuration table, ``{kind = "relu"}`` by default
             layer_construction: function used to construct the network layers, given the number of
                 input and output features
         """
         super().__init__(features_in, features_c, features_out)
         self.cfg = MLPConfig.from_kwargs(**kwargs)
         self.channels = channels
-        self.activation = activation()
+        self.activation = self.cfg.build_activation()
 
         input_dim = self.input_dim
         layer_dims = []

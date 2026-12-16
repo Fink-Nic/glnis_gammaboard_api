@@ -5,6 +5,8 @@ exercise checkpoint recovery independently of training-status serialization.
 """
 
 from copy import deepcopy
+import os
+from pathlib import Path
 
 import pytest
 import torch
@@ -48,6 +50,38 @@ def test_acknowledgement_publishes_the_prepared_proposal(tmp_path, existing_dest
     for name, tensor in expected.items():
         torch.testing.assert_close(restored.module.state_dict()[name], tensor, rtol=0, atol=0)
     assert list(tmp_path.glob("*.pt")) == [tmp_path / "current.pt"]
+
+
+@pytest.mark.parametrize("existing_destination", [False, True])
+@pytest.mark.parametrize("factory", ["from_snapshot", "from_stage"])
+def test_restore_publishes_committed_metadata_after_a_missed_acknowledgement(tmp_path, existing_destination,
+                                                                             factory):
+    if existing_destination:
+        old_sampler, old_snapshot, _ = prepared_checkpoint(tmp_path, shift=-.5, suffix="old")
+        old_sampler.checkpoint_committed(snapshot=old_snapshot.to_dict())
+    sampler, snapshot, expected = prepared_checkpoint(tmp_path)
+    # GammaBoard committed the metadata, but the worker exited before acknowledging it.
+    restored = getattr(Orchestrator, factory)(snapshot=snapshot.to_dict(), domain=sampler.domain)
+    for name, tensor in expected.items():
+        torch.testing.assert_close(restored.module.state_dict()[name], tensor, rtol=0, atol=0)
+    assert list(tmp_path.glob("*.pt")) == [tmp_path / "current.pt"]
+    # A late acknowledgement remains harmless.
+    sampler.checkpoint_committed(snapshot=snapshot.to_dict())
+    assert list(tmp_path.glob("*.pt")) == [tmp_path / "current.pt"]
+
+
+def test_restore_from_older_metadata_keeps_a_newer_published_binary(tmp_path):
+    sampler, stale, _ = prepared_checkpoint(tmp_path, suffix="stale")
+    later, later_snapshot, _ = prepared_checkpoint(tmp_path, shift=-.5, suffix="later")
+    later.checkpoint_committed(snapshot=later_snapshot.to_dict())
+    destination = tmp_path / "current.pt"
+    published = destination.read_bytes()
+    # The stale acknowledgement was superseded, leaving its prepared file behind.
+    older = destination.stat().st_mtime_ns - 10 ** 9
+    os.utime(stale.temporary, ns=(older, older))
+    Orchestrator.from_snapshot(snapshot=stale.to_dict(), domain=sampler.domain)
+    assert destination.read_bytes() == published
+    assert Path(stale.temporary).is_file()
 
 
 def test_duplicate_acknowledgement_is_idempotent(tmp_path):
@@ -158,7 +192,7 @@ def test_failed_final_save_can_be_retried_before_inference(tmp_path, monkeypatch
     destination = tmp_path / "sampler.pt"
     sampler = RectangularOrchestrator(domain=RectangularDomain((), 1), use_gpu=False,
                                       seed=42, training_steps=1, training_batch_size=4,
-                                      save_path=str(destination))
+                                      training={"kind": "buffered", "capacity": 8}, save_path=str(destination))
     sampler.checkpoint_committed(snapshot=sampler.snapshot().to_dict())
     original = destination.read_bytes()
     batch = sampler.generate(4)
@@ -176,13 +210,13 @@ def test_failed_final_save_can_be_retried_before_inference(tmp_path, monkeypatch
         with pytest.raises(OSError, match="disk full"):
             sampler.snapshot()
     assert not sampler.training_status.inference
-    assert sampler.training_status.generated_samples is not None
+    assert sampler.strategy.buffer.size == 4
     assert destination.read_bytes() == original
     assert not list(tmp_path.glob("*.tmp"))
     snapshot = sampler.snapshot()
     sampler.checkpoint_committed(snapshot=snapshot.to_dict())
     assert sampler.training_status.inference
-    assert sampler.training_status.generated_samples is None
+    assert sampler.strategy.buffer.size == 0
     assert snapshot.training_status["inference"]
     assert destination.read_bytes() != original
     assert sampler.snapshot().temporary is None

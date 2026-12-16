@@ -22,7 +22,8 @@ flowchart LR
 | Component | Owns | Source |
 | --- | --- | --- |
 | Public adapter | Domain adaptation, singleton masking, hidden mapping channels, mapping corrections, public densities, lifecycle delegation | [gammaboard_sampler.py](../../src/gammaboard_sampler.py) |
-| Orchestrator | Generation windows, training buffers, optimizer, loss, scheduler, device/precision, proposal checkpoints | [orchestrator.py](../../src/glnis/core/nn/orchestrator.py) |
+| Orchestrator | Generation requests, training status (progress and running statistics), optimizer, loss, scheduler, device/precision, proposal checkpoints | [orchestrator.py](../../src/glnis/core/nn/orchestrator.py) |
+| Training strategy | Window in flight and its composition, densities of training draws, training batches and estimator weights, replay buffer | [training.py](../../src/glnis/core/nn/training.py) |
 | Proposal execution | Runtime `sample`/`prob` callables and compiler settings, outside serialized model state | [execution.py](../../src/glnis/core/nn/execution.py) |
 | Proposal module | Joint sampling and probabilities, tensor layout, discrete masses | [sampler_module.py](../../src/glnis/core/nn/sampler_module.py) |
 | Flow components | Conditional probability factorization and learned coordinate transforms | [flow/](../../src/glnis/core/nn/flow/) |
@@ -35,8 +36,9 @@ process feedback use NumPy. Numerical integrands evaluate raw values and do not
 own proposal probabilities or graph-dependent coordinate mappings.
 
 `BuildFromKind` discovers imported implementation classes. It is used for
-orchestrators, execution policies, modules, flows, subnets, splines, losses, schedulers, and mapping
-layers. Local integrands currently have a separate explicit factory registry.
+orchestrators, execution policies, training strategies, perturbation kernels,
+modules, flows, subnets, splines, losses, schedulers, and mapping layers. Local
+integrands currently have a separate explicit factory registry.
 
 ## Generation and evaluation
 
@@ -53,9 +55,10 @@ adapter then applies mapping corrections and forwards feedback to the orchestrat
 ## Current scope
 
 The default adapter requires a rectangular shape. The default orchestrator owns
-one proposal module with one Adam optimizer and training state. A duplicated
-module-per-stratum orchestrator is an extension point, not an existing built-in
-implementation. Retired sign-strategy classes are unavailable.
+one proposal module with one Adam optimizer, training state, and training
+strategy. A duplicated module-per-stratum orchestrator is an extension point,
+not an existing built-in implementation. Retired sign-strategy classes are
+unavailable.
 
 Core imports and explicit graph mappings work without GammaLoop. Reading a
 GammaLoop state uses the optional [native companion](../../native/gammaloop/)

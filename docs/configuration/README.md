@@ -23,8 +23,9 @@ sampler                         GammaBoardSampler arguments
     discrete                    discrete proposal
       subnet                    transformer output network
   orchestrator                  generation and training
-    loss, scheduler             training components
+    optimizer, loss, scheduler  training components
     execution                   eager/compiled runtime policy
+    training                    on-policy or buffered training strategy
   mapping, parser,
   graph_properties,
   evaluator_metadata            optional coordinate mapping inputs
@@ -48,10 +49,14 @@ current defaults for the sampler stack:
 | `sampler.module.flow` | `coupling` | [Modules](modules.md#continuous-flow) |
 | `sampler.module.flow.spline` | `rqs` | [Modules](modules.md#spline) |
 | Flow/transformer `subnet` | `mlp` | [Modules](modules.md#subnets) |
+| Subnet `activation` | `relu` | [Modules](modules.md#subnets) |
 | `sampler.module.discrete` | `transformer` | [Modules](modules.md#discrete-flow) |
+| `sampler.orchestrator.optimizer` | `adam` | [Optimizers](orchestrators.md#optimizers) |
 | `sampler.orchestrator.loss` | `kl_divergence` | [Losses](orchestrators.md#losses) |
 | `sampler.orchestrator.scheduler` | `cosineannealing` | [Schedulers](orchestrators.md#schedulers) |
 | `sampler.orchestrator.execution` | `eager` | [Execution](orchestrators.md#execution-and-compilation) |
+| `sampler.orchestrator.training` | `on_policy` | [Training strategies](orchestrators.md#training-strategies) |
+| `sampler.orchestrator.training.perturb.kernel` | `truncated_normal` | [Training strategies](orchestrators.md#training-strategies) |
 
 Mapping layers require an explicit `kind`. The adapter itself accepts only
 `kind="default"`; this is distinct from the proposal module's `kind`.

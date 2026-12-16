@@ -43,8 +43,8 @@ def test_interrupted_checkpoint_resumes_exactly(tmp_path, sampler_settings, grap
     expected_scheduler = deepcopy(sampler.orchestrator.scheduler.state_dict())
 
     restored = GammaBoardSampler.from_snapshot(snapshot=checkpoint, domain=sampler.domain)
-    assert restored.orchestrator.training_status.num_generated == 6
-    assert restored.orchestrator.training_status.num_ingested == 2
+    assert restored.training_window.num_generated == 6
+    assert restored.training_window.num_ingested == 2
     assert len(restored.pending_mapping_weights) == (4 if mapped else 0)
     actual = restored.generate(2)
     np.testing.assert_array_equal(actual.xs_discrete, expected.xs_discrete)
@@ -62,6 +62,59 @@ def test_interrupted_checkpoint_resumes_exactly(tmp_path, sampler_settings, grap
     assert restored.orchestrator.training_status.step == 2
 
 
+def test_restore_without_acknowledgement_resumes_the_committed_snapshot(tmp_path, sampler_settings):
+    sampler = GammaBoardSampler(domain=RectangularDomain((1, 2), 3), save_path=str(tmp_path / "sampler.pt"),
+                                **sampler_settings)
+    sampler.checkpoint_committed(snapshot=sampler.snapshot())
+    first = sampler.generate(8)
+    sampler.feedback(Feedback(values(first)))
+    sampler.generate(3)
+    # GammaBoard commits this metadata, but the worker exits before the acknowledgement.
+    checkpoint = json.loads(json.dumps(sampler.snapshot()))
+    expected_parameters = parameters(sampler)
+    expected = sampler.generate(5)
+    restored = GammaBoardSampler.from_snapshot(snapshot=checkpoint, domain=sampler.domain)
+    for name, tensor in expected_parameters.items():
+        torch.testing.assert_close(restored.orchestrator.module.state_dict()[name], tensor, rtol=0, atol=0)
+    assert restored.training_status.step == 1 and restored.training_window.num_generated == 3
+    actual = restored.generate(5)
+    np.testing.assert_array_equal(actual.xs_discrete, expected.xs_discrete)
+    np.testing.assert_array_equal(actual.xs_continuous, expected.xs_continuous)
+    np.testing.assert_array_equal(actual.weights, expected.weights)
+
+
+def test_selected_optimizer_and_activation_resume_exactly(tmp_path, sampler_settings):
+    sampler_settings["orchestrator"].update(training_steps=3, optimizer={"kind": "sgd", "momentum": .9, "nesterov": True})
+    for subnet in (sampler_settings["module"]["flow"]["subnet"], sampler_settings["module"]["discrete"]["subnet"]):
+        subnet["activation"] = {"kind": "silu"}
+    sampler = GammaBoardSampler(domain=RectangularDomain((1, 2), 3), save_path=str(tmp_path / "sampler.pt"), **sampler_settings)
+    first = sampler.generate(8)
+    sampler.feedback(Feedback(values(first)))
+    checkpoint = json.loads(json.dumps(sampler.snapshot()))
+    sampler.checkpoint_committed(snapshot=checkpoint)
+    expected = sampler.generate(8)
+    sampler.feedback(Feedback(values(expected)))
+    expected_parameters = parameters(sampler)
+    expected_state = deepcopy(sampler.orchestrator.optimizer.state_dict()["state"])
+    assert expected_state and all("momentum_buffer" in state for state in expected_state.values())
+
+    restored = GammaBoardSampler.from_snapshot(snapshot=checkpoint, domain=sampler.domain)
+    assert any(isinstance(m, torch.nn.SiLU) for m in restored.orchestrator.module.modules())
+    assert not any(isinstance(m, torch.nn.ReLU) for m in restored.orchestrator.module.modules())
+    actual = restored.generate(8)
+    np.testing.assert_array_equal(actual.xs_continuous, expected.xs_continuous)
+    restored.feedback(Feedback(values(actual)))
+    for name, tensor in expected_parameters.items():
+        torch.testing.assert_close(restored.orchestrator.module.state_dict()[name], tensor, rtol=0, atol=0)
+    for index, state in expected_state.items():
+        torch.testing.assert_close(restored.orchestrator.optimizer.state_dict()["state"][index]["momentum_buffer"],
+                                   state["momentum_buffer"], rtol=0, atol=0)
+    with pytest.raises(ValueError, match="cannot change module"):
+        GammaBoardSampler.from_stage(source_state=checkpoint, source_args={}, domain=sampler.domain, init_args={
+            "module": {**sampler_settings["module"], "flow": {**sampler_settings["module"]["flow"],
+                       "subnet": {"kind": "mlp", "layers": 2, "units": 8, "activation": {"kind": "relu"}}}}})
+
+
 def test_restore_runtime_overrides_read_original_checkpoint(tmp_path, sampler_settings):
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 2), save_path=str(tmp_path / "source.pt"), **sampler_settings)
     first = sampler.generate(8)
@@ -74,7 +127,7 @@ def test_restore_runtime_overrides_read_original_checkpoint(tmp_path, sampler_se
         "save_path": str(tmp_path / "destination.pt"), "orchestrator": {"use_f64": False, "use_gpu": False, "max_batch_size": 2},
     })
     assert snapshot == original
-    assert restored.orchestrator.training_status.num_generated == 3
+    assert restored.training_window.num_generated == 3
     assert restored.orchestrator.module.dummy.dtype == torch.float32
     restored.feedback(Feedback(values(batch)))
     restored.checkpoint_committed(snapshot=restored.snapshot())

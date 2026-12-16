@@ -178,8 +178,8 @@ torch.set_default_dtype(torch.float64)
 root = Path(sys.argv[1])
 sampler = GammaBoardSampler.from_snapshot(snapshot=json.loads((root / "metadata.json").read_text()),
                                           domain=RectangularDomain((2,), 2))
-assert sampler.orchestrator.training_status.num_generated == 5
-assert sampler.orchestrator.training_status.num_ingested == 2
+assert sampler.training_window.num_generated == 5
+assert sampler.training_window.num_ingested == 2
 batch = sampler.generate(3)
 sampler.feedback(Feedback(np.array(json.loads((root / "pending.json").read_text()))))
 sampler.feedback(Feedback(1 + batch.xs_continuous.sum(1) + batch.xs_discrete.sum(1)))

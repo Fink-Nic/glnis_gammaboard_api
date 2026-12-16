@@ -1,0 +1,181 @@
+# Flow, objective and training-strategy study on one ttH@NLO diagram: F.1+F.1bar
+# (integrand NLO_F-1, 9 continuous dimensions), the least precise row (5.5%) of
+# Table 7 in 2203.11038. Its trained weights span many orders of magnitude, and
+# the companion campaign epem_a_ttxh_NLO_F1_buffered_training_campaign.toml
+# found little gain from buffered training with the reference flow.
+#
+# Spline capacity (docs/implementation/spline-density-limits.md): with
+# permutations = "log", 9 dimensions give 8 coupling blocks and 4 transforms per
+# coordinate. With min_bin_width = 3e-4 one layer reaches a bin-average density
+# of about 3.3e3, and an axis-aligned peak about 2e15 over four layers. Peak
+# height is therefore unlikely to be the limit. The children test the remaining
+# candidates:
+#   resolution    min_bin_width 1e-6 (about 1e6 per layer) lets a single layer
+#                 resolve a feature; 24 bins add knots for power-law profiles
+#   conditioner   a smooth subnet activation (silu) places bins of curved,
+#                 non-axis-aligned features more precisely than piecewise-linear relu
+#   composition   16 random coupling blocks transform each coordinate about 9 times
+#   objective     the variance loss weights high-weight points by f^2/q and
+#                 penalizes under-coverage more strongly than KL; its soft clip
+#                 (threshold 10) bounds single-point pulls
+#   strategy      exact and perturbed replay on the tuned flow, since the
+#                 reference flow may not have been able to use the extra data
+#
+# Children (seed 11 unless noted; 2000 windows of 5000 evaluated points each):
+#    1 reference             template flow: relu, 10 bins, 3e-4 widths, log masks, KL
+#    2 reference seed 12     seed-to-seed scatter of the reference; differences
+#                            between single-seed children below it are not resolved
+#    3 silu                  reference + silu
+#    4 narrow bins           reference + min_bin_width 1e-6
+#    5 narrow bins x24       reference + min_bin_width 1e-6 and 24 bins
+#    6 deep random           reference + 16 random coupling blocks
+#    7 variance loss         reference + variance loss (threshold 10)
+#    8 tuned                 silu + min_bin_width 1e-6 + 24 bins
+#    9 tuned variance        tuned + variance loss (threshold 10)
+#   10 tuned mixed replay    tuned + exact and perturbed replay (as "mixed replay"
+#                            in the companion campaign)
+# Integrand budgets, optimizer steps and learning-rate schedules match; replay
+# uses train_batch_size = 5000 + replay.count. Compute per sample does not
+# match: 24 bins and 16 blocks cost more per window. Compare inference errors
+# and pulls at equal sample counts, and the training-weight spread.
+#
+# The coefficients average the ten estimates of the same integral, so the
+# campaign target is the F.1 row. Every child gets its full budget under
+# max_total_samples; allocation only orders the work.
+#
+# The children use gammaloop_train_sample_buffered.toml, which forwards
+# `training`, `optimizer` and the flow subnet activation to the sampler.
+# sampler_command must start a sampler that supports them. graph_group = 0
+# selects the only group of the per-graph integrand.
+
+kind = "integration_campaign"
+name = "epem-a-ttxh-NLO-F1-buffered-flow-study-campaign"
+target = { kind = "vector", components = { real = -2.50400e-06 } }
+target_error = { real = 1.37720e-07 }
+
+[replacements]
+state_folder = "states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS"
+
+[child_replacements]
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+state_folder = "$(state_folder:states/gammaboard_nis/epem_a_ttxh/NLO/state_NLO_OS)"
+integrand_name = "NLO_F-1"
+graph_group = 0
+target = { real = -2.50400e-06 }
+target_error = { real = 1.37720e-07 }
+seed = 11
+train_steps = 2_000
+train_batch_size = 5_000
+train_samples = 10_000_000
+sample_samples = 100_000_000
+training = { kind = "on_policy" }
+
+[child_run]
+file = "gammaboard_nis/gammaloop_train_sample_buffered.toml"
+
+[stop_condition]
+# 10 x (10M training + 100M inference) samples.
+max_total_samples = 1_150_000_000
+
+[allocation]
+max_active_runs = 5
+min_evaluators_per_run = 24
+min_samples_per_child = 30_000_000
+allocation_window_samples = 10_000_000
+
+[[children]]
+name = "F.1 reference"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_reference"
+
+[[children]]
+name = "F.1 reference seed 12"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_reference"
+seed = 12
+
+[[children]]
+name = "F.1 silu"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_silu"
+flow_activation = { kind = "silu" }
+
+[[children]]
+name = "F.1 narrow bins"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_narrow_bins"
+rqs_bin_width = 1e-6
+
+[[children]]
+name = "F.1 narrow bins x24"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_narrow_bins_x24"
+rqs_bin_width = 1e-6
+rqs_bins = 24
+
+[[children]]
+name = "F.1 deep random"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_deep_random"
+flow_permutations = "random"
+flow_blocks = 16
+
+[[children]]
+name = "F.1 variance loss"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_variance"
+loss = { kind = "variance", threshold = 10.0, normalize_across_training_steps = true, stratified = false, stratum_weights = "variance" }
+
+[[children]]
+name = "F.1 tuned"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_tuned"
+flow_activation = { kind = "silu" }
+rqs_bin_width = 1e-6
+rqs_bins = 24
+
+[[children]]
+name = "F.1 tuned variance"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_tuned_variance"
+flow_activation = { kind = "silu" }
+rqs_bin_width = 1e-6
+rqs_bins = 24
+loss = { kind = "variance", threshold = 10.0, normalize_across_training_steps = true, stratified = false, stratum_weights = "variance" }
+
+[[children]]
+name = "F.1 tuned mixed replay"
+coefficient = 0.1
+
+[children.replacements]
+run_name = "epem_a_ttxh_F1_study_tuned_mixed_replay"
+flow_activation = { kind = "silu" }
+rqs_bin_width = 1e-6
+rqs_bins = 24
+train_batch_size = 7_500
+
+[children.replacements.training]
+kind = "buffered"
+capacity = 50_000
+max_age = 10
+eviction = "fifo"
+replay = { count = 2_500, selection = "prioritized", priority_exponent = 1.0, uniform_floor = 0.05, steps = 0 }
+perturb = { count = 1_000, anchors = 64, kernel = { kind = "truncated_normal", bandwidth = 0.02 } }

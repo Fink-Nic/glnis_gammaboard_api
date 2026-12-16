@@ -18,7 +18,8 @@ from glnis.utils.types import LayerData
 class OrderedSampler:
     def __init__(self, steps=2, window=7, maximum=3):
         self.cfg = SimpleNamespace(max_batch_size=maximum)
-        self.training_status = SimpleNamespace(step=0, num_generated=0, num_ingested=0, last_loss=None)
+        self.training_status = SimpleNamespace(step=0, last_loss=None)
+        self.training_window = SimpleNamespace(num_generated=0, num_ingested=0)
         self.steps, self.window = steps, window
         self.next_sample = 0
         self.generated = []
@@ -28,7 +29,7 @@ class OrderedSampler:
 
     def training_samples_remaining(self):
         self.threads.add(get_ident())
-        return None if self.training_status.step == self.steps else self.window - self.training_status.num_generated
+        return None if self.training_status.step == self.steps else self.window - self.training_window.num_generated
 
     def generate(self, limit):
         remaining = self.training_samples_remaining()
@@ -40,7 +41,7 @@ class OrderedSampler:
         batch = SampleBatch(np.empty((n, 0), dtype=np.uint64), ids[:, None], 1 + ids / 10, remaining)
         self.generated.append((self.training_status.step, batch))
         if remaining is not None:
-            self.training_status.num_generated += n
+            self.training_window.num_generated += n
             self.outstanding.append(batch)
         return batch
 
@@ -49,12 +50,12 @@ class OrderedSampler:
         batch = self.outstanding.pop(0)
         assert len(values) == len(batch.weights), "feedback must contain exactly one complete draw"
         self.feedback_values.append(np.array(values))
-        self.training_status.num_ingested += len(values)
-        if self.training_status.num_ingested == self.window:
-            assert self.training_status.num_generated == self.window
+        self.training_window.num_ingested += len(values)
+        if self.training_window.num_ingested == self.window:
+            assert self.training_window.num_generated == self.window
             self.training_status.step += 1
             self.training_status.last_loss = 1 / self.training_status.step
-            self.training_status.num_generated = self.training_status.num_ingested = 0
+            self.training_window.num_generated = self.training_window.num_ingested = 0
 
 
 class IdentityIntegrand:
@@ -255,6 +256,14 @@ def test_generation_batch_size_can_override_sampler_forward_pass_size():
     aggregator = SamplerAggregator(sampler, IdentityIntegrand(), config(mode="train", generation_batch_size=5))
     aggregator.run()
     assert [len(batch.weights) for _, batch in sampler.generated] == [5, 2]
+
+
+def test_training_must_start_at_a_step_boundary():
+    sampler = OrderedSampler()
+    sampler.generate(2)
+    aggregator = SamplerAggregator(sampler, IdentityIntegrand(), config(mode="train"))
+    with pytest.raises(ValueError, match="step boundary"):
+        aggregator.run()
 
 
 def test_waiting_without_pending_work_fails_instead_of_hanging():

@@ -96,6 +96,10 @@ The templates live under [templates/runs/gammaboard_nis](../../examples/template
 
 - [Training then inference](../../examples/templates/runs/gammaboard_nis/gammaloop_train_sample.toml)
   and its [sign-stratified variant](../../examples/templates/runs/gammaboard_nis/gammaloop_train_sample_sgn_stratified.toml).
+- [Training then inference with a selectable training strategy](../../examples/templates/runs/gammaboard_nis/gammaloop_train_sample_buffered.toml),
+  used by the [F.1 training-strategy comparison](../../examples/templates/runs/gammaboard_nis/epem_a_ttxh/epem_a_ttxh_NLO_F1_buffered_training_campaign.toml)
+  and the [F.1 flow, objective and strategy study](../../examples/templates/runs/gammaboard_nis/epem_a_ttxh/epem_a_ttxh_NLO_F1_buffered_flow_study_campaign.toml).
+  It also forwards `optimizer` and the coupling-subnet activation (`flow_activation`).
 - [Pretrained inference](../../examples/templates/runs/gammaboard_nis/gammaloop_pretrained_inference.toml).
 - Process-specific cards/campaigns under [epem_a_ttxh](../../examples/templates/runs/gammaboard_nis/epem_a_ttxh/),
   [epem_a_ttx](../../examples/templates/runs/gammaboard_nis/epem_a_ttx/), and

@@ -2,7 +2,7 @@
 
 Sources: [GammaBoardSampler](../../src/gammaboard_sampler.py),
 [RectangularOrchestrator](../../src/glnis/core/nn/orchestrator.py), and
-[RectangularTrainingStatus](../../src/glnis/utils/types.py).
+[training strategies, windows and status](../../src/glnis/core/nn/training.py).
 
 ## Public arrays and internal coordinates
 
@@ -30,21 +30,30 @@ loss; it does not reconstruct them from mapped evaluator coordinates.
 1. `generate(max_samples)` receives a positive integer bound. During training it
    returns at most the ungenerated window remainder; internally it may combine
    several model forward passes.
-2. Generated internal samples/probabilities are appended to training buffers.
+2. Generated internal samples, their strata, and the densities they were drawn
+   from are appended to the training strategy's window.
 3. When a full window has been generated but its feedback is incomplete,
    generation returns `GenerationStatus.WAITING`.
 4. `feedback(Feedback(...))` supplies raw values in generation order. Feedback
    cannot exceed the number of generated but unconsumed training samples.
-5. A complete window triggers optimization, records the loss, increments the step,
-   and resets the active buffer counts.
+5. A complete window adds its estimates `f / g` to the running statistics and
+   then triggers the training strategy's optimizer steps. The status records
+   their mean loss and increments the step; the window closes.
 6. After `training_steps`, generation reports `FINISHED` until the final snapshot
    succeeds, or the local runner explicitly enters inference without persistence.
    Subsequent draws have `training_remaining=None`; extra feedback is ignored.
 
-The GammaBoard process contract supplies complete draws. The buffers also support
-fragmented draws/windows and persist their unfinished contents for recovery.
-Every draw is copied into owned training buffers, including full windows, so
-later CUDA-graph invocations cannot overwrite retained outputs. Training
+The orchestrator's JSON `training_status` holds only progress and statistics:
+step, loss history, evaluated-sample count, running stratified results and the
+inference flag. The window in flight (samples, sampling densities, raw values,
+strata and generation/feedback counts) belongs to the training strategy and is
+saved with its binary state. The adapter exposes it as `training_window`, which
+is `None` at a step boundary; the local runner starts training only there.
+
+The GammaBoard process contract supplies complete draws. Windows also support
+fragmented draws and persist their unfinished contents for recovery. Every draw
+is copied into tensors owned by the window, including full windows, so later
+CUDA-graph invocations cannot overwrite retained outputs. Training
 generation uses `no_grad`; completed training switches the proposal to `eval`
 and generates under `inference_mode`. See [execution options](../configuration/orchestrators.md#execution-and-compilation).
 The local runner handles this handoff automatically. Persistent workers prepare
@@ -62,15 +71,17 @@ applies the requested/actual stratum mask when assignments are present. The
 adapter creates corrected feedback without mutating the caller's array or
 losing its assignments.
 
-If the internal proposal probability is `q`, the mapping Jacobian is `J`, and
-the separate integration correction is `r`, then:
+If the internal density a point was drawn from is `g`, the mapping Jacobian is
+`J`, and the separate integration correction is `r`, then:
 
 ```text
-returned batch weight       = J * r / q
+returned batch weight       = J * r / g
 value supplied to the loss  = raw masked evaluator value * J * r
 ```
 
-The loss already accounts for `q`. Multiplying feedback by the batch's full
+For on-policy training and inference, `g` is the proposal probability `q`;
+[buffered training](#buffered-training) can draw from a mixture instead. The loss
+already accounts for `g`. Multiplying feedback by the batch's full
 importance weight would apply the proposal correction twice. Pending `J * r`
 values follow feedback order and are stored as `pending_mapping_weights` in
 snapshot metadata. See [mapping semantics](mappings.md).
@@ -155,6 +166,57 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python tests/test_stratified_loss_
   --generation-batch-size 4096 --stratum-weights all --output /tmp/sine-study.json
 # Add --normalize-across-training-steps for cumulative normalization.
 ```
+
+## Buffered training
+
+With `training={kind="buffered"}`, every training window of
+`N = training_batch_size` rows evaluates `E = N - R` points and adds `R`
+replayed points. `P` of the `E` evaluated points are drawn around `A`
+high-priority stored points (anchors) with a kernel `k`, and the remaining
+`F = E - P` from the proposal. The window assigns these roles to randomly
+permuted slots, so each point, including those of fragmented draws, is
+marginally drawn from the same mixture. Every evaluated point receives the
+balance-heuristic density
+
+```text
+g(x) = (F * q(x) + P * (1/A) * sum_a k(x | anchor_a)) / E
+```
+
+where the kernel term vanishes unless the discrete coordinates equal the
+anchor's. The returned batch weight and the training statistics use `g`, so the
+integration estimate stays unbiased while the proposal is mixed with
+perturbations. A stored point keeps the value and density `g` of its original
+evaluation. Each generation chunk draws its full size from the proposal and
+replaces the perturbed slots, so compiled sampling sees the same sizes as in
+on-policy training; every optimizer step scores exactly `N` rows.
+
+Once its feedback is complete, the window stores its `E` evaluated points with
+priority `|f| / q`, using the proposal density `q` at generation, and then
+selects replays. The buffer therefore already contains the window's own points:
+the first window replays only those, and a point can appear in the same step
+both as an evaluated row and as a replay. The window's first optimizer step
+trains on its `E` evaluated rows with estimator weight one, together with the
+`R` replayed rows. Each of the `replay.steps` extra steps trains on `N`
+replayed rows. Prioritized selection uses
+
+```text
+P(i) = (1 - epsilon) * softmax_i(alpha * log(|f_i| / q_i)) + epsilon / M
+c_i  = 1 / (M * P(i))
+```
+
+over the `M` valid stored points, where `q_i` is the proposal density at the
+point's generation or latest training step. Losses average with weights `c`, as
+`sum(c * l) / sum(c)` within each stratum; stratified losses weight stratum `s`
+by `sum_s(c) / sum(c)` instead of `n_s / N`. Replays are selected with
+replacement; an integer weight `c` gives the same objective as `c` duplicated rows.
+`selection="top"` uses unit weights and is biased towards high priorities.
+
+The run's statistics (`result`, which supplies loss normalizations and stratum
+multipliers) are updated once per evaluated point with `f / g`. Replays are
+never counted again, so the statistics and the local integration record agree.
+The recorded window loss is the mean over its completed optimizer steps, and
+the trained-sample count advances by the `E` evaluated points. See
+[the configuration reference](../configuration/orchestrators.md#training-strategies).
 
 ## Local execution
 

@@ -104,9 +104,10 @@ caches and about 540 cycles to amortize startup.
 Run this variant with `--workload cycle --mode reduce-overhead
 --protect-training-samples`. The raw results retain both the failure and the
 successful protected run. This is a real integration requirement:
-[`RectangularTrainingStatus.add_generation_data`](../../src/glnis/utils/types.py)
-retained full-window tensors directly at measurement time. The current runtime
-copies all retained samples/probabilities into owned buffers and marks execution
+The training status of that time (`RectangularTrainingStatus.add_generation_data`)
+retained full-window tensors directly. The current runtime copies all retained
+samples and densities into tensors owned by the strategy's
+[`TrainingWindow`](../../src/glnis/core/nn/training.py) and marks execution
 boundaries. The standalone benchmark does not establish delayed-feedback
 correctness; [execution tests](../../tests/test_execution.py) now cover interrupted
 windows with CUDA graphs separately.

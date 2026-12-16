@@ -68,14 +68,31 @@ Both continuous and discrete subnet tables use this factory.
 
 | `kind` | Options | Behavior |
 | --- | --- | --- |
-| `mlp` | `layers=3`, `units=128` | Fully connected network; regular and conditional features are combined at the input |
-| `mlp fully conditioned` | `layers=3`, `units=128` | Appends the original condition to each hidden layer |
-| `stacked mlp` | required `channels`, `layers=3`, `units=128` | Independent channel networks; requires compatible caller-side batching/channel routing |
+| `mlp` | `layers=3`, `units=128`, `activation={kind="relu"}` | Fully connected network; regular and conditional features are combined at the input |
+| `mlp fully conditioned` | `layers=3`, `units=128`, `activation={kind="relu"}` | Appends the original condition to each hidden layer |
+| `stacked mlp` | required `channels`, `layers=3`, `units=128`, `activation={kind="relu"}` | Independent channel networks; requires compatible caller-side batching/channel routing |
+
+`activation` selects the hidden-layer activation of every subnet kind. The
+output layer stays linear.
+
+| Activation `kind` | Options | Function |
+| --- | --- | --- |
+| `relu` | none | `max(x, 0)` (default) |
+| `leaky_relu` | `negative_slope=0.01` | `max(x, 0) + negative_slope * min(x, 0)` |
+| `gelu` | `approximate="none"` or `"tanh"` | `x Φ(x)`, optionally with the tanh approximation |
+| `silu` | none | `x sigmoid(x)` |
+| `softplus` | `beta=1.0`, `threshold=20.0` | `log(1 + exp(beta x)) / beta`, linear above `threshold` |
+| `tanh` | none | `tanh(x)` |
+
+Activations have no parameters. They are part of the module architecture, so a
+fresh stage cannot change them. With ReLU, spline parameters are piecewise
+linear in the conditioning coordinates; [spline density limits](../implementation/spline-density-limits.md)
+explains why smooth activations matter for thin curved features.
 
 The transform supplies `features_in`, `features_c`, and `features_out`.
 Conditioning features occupy the final input axis positions. The regular MLP
-uses `features_in + features_c` as its input width. Callable activation/layer
-constructors are Python extension points, not TOML values.
+uses `features_in + features_c` as its input width. The callable layer
+constructor is a Python extension point, not a TOML value.
 
 Selecting `stacked mlp` does not create a stratum orchestrator or provide automatic
 channel routing. Its caller must honor its supported channel/batch layout.
@@ -92,10 +109,11 @@ Source: [RQSConfig](../../src/glnis/core/nn/flow/spline_transform.py).
 | `bottom`, `top` | `0.0`, `1.0` | Transformed-coordinate interval |
 | `min_bin_width` | `0.001` | Minimum normalized bin width |
 | `min_bin_height` | `0.001` | Minimum normalized bin height |
-| `min_bin_derivative` | `0.001` | Derivative regularization parameter |
+| `min_bin_derivative` | `0.001` | Knot-slope floor: every knot slope is at least `m / (m + ln 2)` for this value `m` |
 
 Choose positive bin sizes with `bins * min_bin_width < 1` and
-`bins * min_bin_height < 1`. Bounds and spline settings must remain compatible
+`bins * min_bin_height < 1`. [Spline density limits](../implementation/spline-density-limits.md)
+describes how these settings bound the flow density. Bounds and spline settings must remain compatible
 with the flow's unit-cube latent distribution. Shape-dependent checks occur at
 model construction or evaluation; not every mathematical constraint is validated
 by the configuration dataclass.

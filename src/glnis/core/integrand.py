@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from inspect import signature
+import math
 from typing import Any, Mapping
 
 import numpy as np
@@ -112,6 +113,7 @@ class Integrand(ABC):
             "gaussian": GaussianIntegrand,
             "sine": SineIntegrand,
             "ghostbumps": GhostBumpsIntegrand,
+            "shell": ShellIntegrand,
         }
         if not isinstance(kind, str) or kind not in registry:
             raise ValueError(f"integrand.kind must be one of {', '.join(registry)}")
@@ -232,26 +234,122 @@ class SineIntegrand(Integrand):
 
 
 class GhostBumpsIntegrand(Integrand):
-    """Sum of unnormalized Gaussian bumps; defaults reproduce two 2D bumps."""
+    """Sum of unnormalized Gaussian bumps; defaults reproduce two 2D bumps.
+
+    ``sigma`` and ``amplitude`` are shared scalars or one value per center. A
+    broad bump plus a narrow bump with a comparable integral is a minimal
+    sparse-feature test. No target is assumed, because a mapping may change the
+    integration domain; ``unit_cube_integral`` gives the exact value on [0, 1]^D.
+    """
 
     KIND = "ghostbumps integrand"
 
     def __init__(
         self,
         centers: ArrayLike = ((0.75, 0.75), (0.25, 0.25)),
-        sigma: float = 0.15,
+        sigma: float | list[float] = 0.15,
+        amplitude: float | list[float] = 1.0,
         *,
         target: Result | None = None,
     ) -> None:
         self.centers = _real_array(centers, "centers").copy()
         if self.centers.ndim != 2 or not all(self.centers.shape):
             raise ValueError("centers must be a nonempty array with shape (n_centers, continuous_dims)")
-        self.sigma = _scalar(sigma, "sigma", positive=True)
+        n_centers = len(self.centers)
+        self.sigma = self._per_center(sigma, "sigma", n_centers)
+        if np.any(self.sigma <= 0):
+            raise ValueError("sigma must be positive: a scalar or one width per center")
+        self.amplitude = self._per_center(amplitude, "amplitude", n_centers)
         super().__init__(self.centers.shape[1], target=target)
+
+    @staticmethod
+    def _per_center(value: float | list[float], name: str, n_centers: int) -> NDArray[np.float64]:
+        array = _real_array(value, name)
+        if array.ndim == 0:
+            return np.full(n_centers, float(array))
+        if array.shape != (n_centers,):
+            raise ValueError(f"{name} must be a scalar or one value per center")
+        return array.copy()
+
+    def unit_cube_integral(self) -> float:
+        """Exact integral over the unit hypercube."""
+        erf = np.vectorize(math.erf, otypes=[np.float64])
+        scale = self.sigma[:, None] * np.sqrt(2)
+        factors = (self.sigma[:, None] * np.sqrt(np.pi / 2)
+                   * (erf((1 - self.centers) / scale) + erf(self.centers / scale)))
+        return float(np.sum(self.amplitude * factors.prod(axis=1)))
 
     def _evaluate_batch(self, continuous: NDArray, discrete: NDArray) -> NDArray:
         result = np.zeros(len(continuous), dtype=self.dtype)
-        for center in self.centers:
-            displacement = (continuous - center) / self.sigma
-            result += np.exp(-0.5 * np.square(displacement).sum(axis=1))
+        for center, sigma, amplitude in zip(self.centers, self.sigma, self.amplitude):
+            displacement = (continuous - center) / sigma
+            result += amplitude * np.exp(-0.5 * np.square(displacement).sum(axis=1))
         return result
+
+
+class ShellIntegrand(Integrand):
+    """Gaussian shell around a sphere, normalized to one over all real coordinates.
+
+    ``f(x) = exp(-(|x - center| - radius)^2 / (2 width^2)) / Z``. The feature is
+    thin in the radial direction and curved along the sphere, so a proposal has
+    to follow a surface rather than a coordinate axis. ``Z`` is exact in every
+    dimension. On the unit cube the integral is one up to the mass beyond the
+    nearest face, which ``mass_outside_unit_cube_bound()`` bounds from above;
+    no target is assumed.
+    """
+
+    KIND = "shell integrand"
+
+    def __init__(
+        self,
+        continuous_dims: int = 2,
+        radius: float = 0.3,
+        width: float = 0.01,
+        center: float | ArrayLike = 0.5,
+        *,
+        target: Result | None = None,
+    ) -> None:
+        continuous_dims = _positive_dimension(continuous_dims)
+        self.radius = _scalar(radius, "radius")
+        if self.radius < 0:
+            raise ValueError("radius must be a finite nonnegative scalar")
+        self.width = _scalar(width, "width", positive=True)
+        center_array = _real_array(center, "center")
+        if center_array.ndim == 0:
+            center_array = np.full(continuous_dims, float(center_array))
+        elif center_array.shape != (continuous_dims,):
+            raise ValueError(f"center must be a scalar or have shape ({continuous_dims},)")
+        self.center = center_array.copy()
+        super().__init__(continuous_dims, target=target)
+        dims = self.continuous_dims
+        log_surface = math.log(2) + 0.5 * dims * math.log(math.pi) - math.lgamma(0.5 * dims)
+        self._log_normalization = log_surface + math.log(self._radial_integral(0.0))
+
+    def _radial_integral(self, lower: float) -> float:
+        """Exact ``int_lower^inf r^(D-1) exp(-(r - radius)^2 / (2 width^2)) dr`` for ``lower >= 0``.
+
+        With ``t = r - radius`` the integrand is a binomial sum of Gaussian
+        moments ``M_k = int_a^inf t^k exp(-t^2 / (2 width^2)) dt`` from
+        ``a = lower - radius``. Every ``M_k`` is positive here, so the sum has
+        no cancellation.
+        """
+        width, start = self.width, lower - self.radius
+        boundary = math.exp(-0.5 * (start / width) ** 2)
+        moments = [width * math.sqrt(math.pi / 2) * math.erfc(start / (width * math.sqrt(2))),
+                   width ** 2 * boundary]
+        for k in range(2, self.continuous_dims):
+            moments.append(width ** 2 * (start ** (k - 1) * boundary + (k - 1) * moments[k - 2]))
+        degree = self.continuous_dims - 1
+        return math.fsum(math.comb(degree, k) * self.radius ** (degree - k) * moments[k]
+                         for k in range(degree + 1))
+
+    def mass_outside_unit_cube_bound(self) -> float:
+        """Upper bound on the integral outside ``[0, 1]^D``: the mass beyond the nearest face."""
+        nearest = float(np.minimum(self.center, 1 - self.center).min())
+        if nearest <= 0:
+            return 1.0
+        return min(1.0, self._radial_integral(nearest) / self._radial_integral(0.0))
+
+    def _evaluate_batch(self, continuous: NDArray, discrete: NDArray) -> NDArray:
+        distance = np.sqrt(np.square(continuous - self.center).sum(axis=1))
+        return np.exp(-0.5 * np.square((distance - self.radius) / self.width) - self._log_normalization)

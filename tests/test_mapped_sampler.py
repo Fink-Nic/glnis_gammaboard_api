@@ -33,9 +33,12 @@ def test_mapped_feedback_applies_only_mapping_factor_and_preserves_mask(sampler_
     sampler = GammaBoardSampler(domain=RectangularDomain((2,), 3, strata_dims=1),
                                 mapping={"layer_cfgs": [{"kind": "ose"}]}, graph_properties=graph_settings,
                                 **sampler_settings)
+    trained, step = [], sampler.orchestrator.optimization_step
+    sampler.orchestrator.optimization_step = lambda batch: trained.append(batch) or step(batch)
     batch = sampler.generate(8)
-    q = sampler.orchestrator.training_status.generated_probs.numpy().copy()
-    discrete, continuous = sampler.orchestrator.module.to_disc_cont(sampler.orchestrator.training_status.generated_samples)
+    window = sampler.training_window
+    q = window.densities.numpy().copy()
+    discrete, continuous = sampler.orchestrator.module.to_disc_cont(window.samples)
     mapped = sampler.mapping.forward(discrete[:, 1:], continuous)
     factors = mapped.jacobian * mapped.integration_weight
     np.testing.assert_allclose(batch.weights, factors / q)
@@ -45,7 +48,7 @@ def test_mapped_feedback_applies_only_mapping_factor_and_preserves_mask(sampler_
     feedback = Feedback(raw, StratumAssignments(((0,), (1,)), requested, actual))
     sampler.feedback(feedback)
     expected = np.where(requested == actual, raw * factors, 0.)
-    np.testing.assert_allclose(sampler.orchestrator.training_status.ingested_weights.numpy(), expected)
+    np.testing.assert_allclose(trained[0].values.numpy(), expected)
     np.testing.assert_array_equal(raw, np.arange(1., 9.))
     assert sampler.pending_mapping_weights == []
 

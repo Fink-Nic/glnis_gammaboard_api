@@ -318,6 +318,11 @@ class GammaBoardSampler(Sampler):
     def training_status(self):
         return self.orchestrator.training_status
 
+    @property
+    def training_window(self):
+        """The training window in flight, or ``None`` at a step boundary."""
+        return self.orchestrator.strategy.window
+
     def persisted_output(self) -> Any:
         return None
 

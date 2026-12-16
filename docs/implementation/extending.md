@@ -34,14 +34,18 @@ appropriate. Update the option reference and behavior tests with the implementat
 | Component | Base / required behavior |
 | --- | --- |
 | Orchestrator | `Orchestrator`; generation, feedback, snapshot, `_from_snapshot`; `_from_stage` for stage transfer |
-| Proposal module | `RectangularSamplerModule`; `sample`, `prob`, `pdf`, `discrete_mass`, `to_disc_cont` |
+| Proposal module | `RectangularSamplerModule`; `sample`, `prob`, `pdf`, `discrete_mass`, `to_disc_cont`, `split_tensor`/`join_tensor` |
 | Execution policy | `SamplerExecution`; runtime `sample`/`prob` callables and a `cuda_graphs` flag for iteration boundaries |
+| Training strategy | `TrainingStrategy`; window size, generation densities, training batches, per-step observation, strategy state |
+| Perturbation kernel | `PerturbationKernel`; `sample` around centers and normalized `log_density` on internal continuous coordinates |
 | Continuous flow | `Flow` factory family; conditional `sample` and probability interface compatible with the mixed module |
 | Discrete proposal | `DiscreteFlow`; conditional `sample`, `prob`, and supported marginal masses |
 | Subnet | `SubnetConstructor`; PyTorch `forward` on the supplied regular/conditional features |
+| Subnet activation | `Activation`; parameter-free elementwise `nn.Module` |
 | Spline | `SplineTransform`; condition width and coordinate/log-Jacobian transformation |
 | Mapping | `Mapping`; coordinate transforms, dimensions/cardinalities, and separate integration correction |
-| Loss | `Loss`; callable on training status and differentiable proposal probabilities |
+| Loss | `Loss`; callable on a `TrainingBatch`, differentiable proposal probabilities, and accumulated statistics |
+| Optimizer | `Optimizer`; PyTorch optimizer constructed from `params`, `lr` and its table options |
 | Scheduler | `Scheduler`; PyTorch-compatible step and state interface |
 
 Abstract methods must be implemented even if a capability explicitly returns
@@ -71,6 +75,25 @@ The current spline base is a factory-selected callable, not a registered
 `nn.Module` by itself. If adding learned spline parameters, ensure the owning
 PyTorch model actually registers and optimizes them; selection through `kind`
 alone does not provide that ownership.
+
+## Training strategies
+
+A [training strategy](../../src/glnis/core/nn/training.py) works on internal
+coordinates through the orchestrator's `Proposal` callables and owns no model
+parameters. It owns the `TrainingWindow` in flight, whose length is
+`window_size`, the number of evaluated points per window. `generate` must record
+each point with the density it was actually drawn from and return that density.
+The base class adds a completed window's estimates to `status.result` before
+`batches()` yields the window's optimizer steps; `finish_window` advances the
+status and closes the window. Rows with an estimator weight must keep the loss an estimate
+of the intended objective, and rows that were not evaluated in this window must
+not enter the training statistics again. `observe` receives each batch with its
+detached scored densities. Exact restore uses `state_dict`/`load_state_dict`,
+which persist the window in flight together with any strategy state; a
+subclass extends the base state rather than replacing it. A fresh stage
+constructs a new strategy. Test sample/density agreement, unbiased
+statistics, fragmented windows and restore with outstanding feedback; see
+[strategy tests](../../tests/test_training_strategies.py).
 
 ## Coordinate mappings
 
