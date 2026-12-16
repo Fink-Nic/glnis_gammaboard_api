@@ -6,7 +6,7 @@ training orchestration. Configuration reference is maintained separately under
 
 ```mermaid
 flowchart LR
-    Runtime[GammaBoard or local runner] --> Adapter[GammaBoardSampler]
+    Runtime[GammaBoard or local runner] --> Adapter[GammaBoardProcessSampler or GammaBoardSampler]
     Adapter --> Orchestrator
     Orchestrator --> Execution[Eager or compiled execution]
     Execution --> Model[Sampler module]
@@ -14,14 +14,14 @@ flowchart LR
     Flows --> Blocks[Subnets and spline transforms]
     Adapter --> Mapping[Layered coordinate mapping]
     Mapping --> Evaluator
-    Evaluator -->|raw feedback| Adapter
+    Evaluator -->|raw or weighted feedback| Adapter
 ```
 
 ## Responsibilities and source
 
 | Component | Owns | Source |
 | --- | --- | --- |
-| Public adapter | Domain adaptation, singleton masking, hidden mapping channels, mapping corrections, public densities, lifecycle delegation | [gammaboard_sampler.py](../../src/gammaboard_sampler.py) |
+| Public adapter | Domain adaptation, singleton masking, hidden mapping channels, mapping corrections, raw/weighted feedback conventions, public densities, lifecycle delegation | [gammaboard_sampler.py](../../src/gammaboard_sampler.py) |
 | Orchestrator | Generation windows, training buffers, optimizer, loss, scheduler, device/precision, proposal checkpoints | [orchestrator.py](../../src/glnis/core/nn/orchestrator.py) |
 | Proposal execution | Runtime `sample`/`prob` callables and compiler settings, outside serialized model state | [execution.py](../../src/glnis/core/nn/execution.py) |
 | Proposal module | Joint sampling and probabilities, tensor layout, discrete masses | [sampler_module.py](../../src/glnis/core/nn/sampler_module.py) |
@@ -45,10 +45,13 @@ The adapter restores singleton axes and maps continuous coordinates. Hidden
 mapping-channel axes are consumed before returning the public batch. The
 [Jacobian and integration correction](mappings.md) modify its weights.
 
-GammaBoard owns process evaluation and supplies raw masked feedback. For local
-runs, `SamplerAggregator` owns evaluator threads, restores training sample order,
-and projects complex values according to its configured training phase. The
-adapter then applies mapping corrections and forwards feedback to the orchestrator.
+GammaBoard owns process evaluation and supplies masked feedback multiplied by
+each draw's outer weight; the worker adapter forwards it to the orchestrator,
+which removes its own `1/q`. For local runs, `SamplerAggregator` owns evaluator
+threads, restores training sample order, and projects complex values according
+to its configured training phase. The raw adapter then applies mapping corrections
+and forwards feedback to the orchestrator. See the
+[feedback conventions](sampling-and-feedback.md#feedback-conventions-and-correction-ownership).
 
 ## Current scope
 

@@ -22,7 +22,8 @@ def main():
     if device.type == "cuda" and (device.index is None or not torch.cuda.is_available()):
         parser.error("CUDA validation requires cuda:INDEX and a visible GPU; use apptainer exec --nv")
     torch.set_num_threads(1)
-    execution = {"kind": "torch_compile" if args.compile else "eager"}
+    # kind="torch_compile" alone keeps both methods eager, so opt in to each.
+    execution = {"kind": "torch_compile", "sample": True, "prob": True} if args.compile else {"kind": "eager"}
     with tempfile.TemporaryDirectory(prefix="glnis-check-") as directory:
         sampler = GammaBoardSampler(
             domain=RectangularDomain((3,), 6), save_path=str(Path(directory) / "sampler.pt"),
@@ -33,6 +34,9 @@ def main():
                           "use_gpu": device.type == "cuda", "gpu_id": device.index or 0,
                           "execution": execution})
         assert sampler.orchestrator.device == device
+        for name in ("sample", "prob"):
+            eager = getattr(sampler.orchestrator.execution, name) == getattr(sampler.orchestrator.module, name)
+            assert eager != args.compile, f"{name} execution does not match --compile"
         for _ in range(2):
             batch = sampler.generate(32)
             sampler.feedback(Feedback(1 + np.square(batch.xs_continuous - .4).sum(1)))

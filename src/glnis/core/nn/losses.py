@@ -22,6 +22,10 @@ class LossConfig(Config):
             raise ValueError("loss.threshold must be positive and finite")
         if type(self.normalize_across_training_steps) is not bool:
             raise ValueError("loss.normalize_across_training_steps must be bool")
+        if type(self.stratified) is not bool:
+            raise ValueError("loss.stratified must be bool")
+        if self.stratum_weights not in ("variance", "mass", "uniform"):
+            raise ValueError(f"Unknown stratum weight type: {self.stratum_weights!r}")
 
 
 class Loss(BuildFromKind, ABC):
@@ -48,24 +52,15 @@ class Loss(BuildFromKind, ABC):
             q_sample = status.generated_probs.detach()
             return self._compute_loss(f_true, q_sample, q_test, status.result.result)
 
-        n_points = q_test.shape[0]
+        strata = list(status.iter_strata(q_test))
+        weights = self._stratum_weights([(res, f_true.shape[0]) for _, res, f_true, _, _ in strata])
         total_loss: torch.Tensor | None = None
-        for strat, res, f_true, q_sample, q_test in status.iter_strata(q_test):
+        for (strat, res, f_true, q_sample, q_test), stratum_wgt in zip(strata, weights):
             if restrict_to_strata is not None and strat not in restrict_to_strata:
                 continue
             loss = self._compute_loss(f_true, q_sample, q_test, res)
             if not torch.isfinite(loss):
                 return loss # Orchestrator is responsible for skipping optimization step.
-            stratum_wgt = f_true.shape[0] / n_points
-            match self.cfg.stratum_weights:
-                case "variance":
-                    stratum_wgt *= res.abs_result.std**2
-                case "mass":
-                    stratum_wgt *= res.abs_result.mean
-                case "uniform":
-                    pass
-                case _:
-                    raise ValueError(f"Unknown stratum weight type: {self.cfg.stratum_weights}")
             loss *= stratum_wgt
             if total_loss is None:
                 total_loss = loss
@@ -75,7 +70,34 @@ class Loss(BuildFromKind, ABC):
         if total_loss is None:
             raise ValueError("No strata were processed. Check restrict_to_strata and the generated strata.")
         return total_loss
-        
+
+    def _stratum_weights(self, strata: list[tuple[TrainingResult, int]]) -> list[float]:
+        """Weights ``n_s * a_s / sum_t n_t * a_t`` of all strata in the window, from ``(statistics, n_s)``.
+
+        Only the ratios of the multipliers ``a_s`` define the objective. Their scale, the
+        integrand's units (squared for ``variance``), would set Adam's steps against its
+        ``eps`` and could overflow its squared gradients. Dividing by the largest base
+        before ``variance`` squares it keeps every intermediate within ``[0, n]``. If all
+        multipliers vanish, so do the weights and the gradient; nonfinite ones give NaN.
+        """
+        match self.cfg.stratum_weights:
+            case "variance":
+                bases, power = [res.abs_result.std for res, _ in strata], 2
+            case "mass":
+                bases, power = [res.abs_result.mean for res, _ in strata], 1
+            case "uniform":
+                bases, power = [1.0] * len(strata), 1
+            case _:
+                raise ValueError(f"Unknown stratum weight type: {self.cfg.stratum_weights}")
+        present = [base for base, (_, count) in zip(bases, strata) if count > 0]
+        if not all(math.isfinite(base) for base in present):
+            return [math.nan] * len(strata)
+        largest = max(present, default=0.0)
+        if largest == 0:
+            return [0.0] * len(strata)
+        scaled = [count * (base / largest) ** power if count > 0 else 0.0 for base, (_, count) in zip(bases, strata)]
+        total = sum(scaled)
+        return [value / total for value in scaled]
 
     @abstractmethod
     def _compute_loss(self, f_true, q_sample, q_test, training_result: TrainingResult) -> torch.Tensor:

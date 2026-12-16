@@ -1,30 +1,17 @@
 """The manual checker isolates artifacts and preserves reference outcomes."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from gammaboard_process import RectangularDomain, SampleBatch
+from gammaboard_process import RectangularDomain
 
 import check_gammaboard_api as runner
-
-
-def test_feedback_fixture_sends_raw_values_without_mutating_samples():
-    batch = SampleBatch(np.empty((3, 0), dtype=np.int64), np.ones((3, 2)), np.array([0., .2, 100.]), 3)
-    original = batch.weights.copy()
-
-    def weighted_reference(domain, candidate, kind):
-        assert domain.continuous_dims == 2
-        assert kind == "signed"
-        return {"nr_values": 3}, (np.array([.5, -.6, .7]) * candidate.weights).tobytes()
-
-    params, binary = runner.raw_feedback_factory(weighted_reference)(RectangularDomain((), 2), batch, "signed")
-    assert params == {"nr_values": 3}
-    np.testing.assert_array_equal(np.frombuffer(binary, dtype=np.float64), [.5, -.6, .7])
-    np.testing.assert_array_equal(batch.weights, original)
+from gammaboard_sampler import GammaBoardProcessSampler
 
 
 def test_reference_import_is_isolated_and_does_not_write_bytecode(tmp_path):
@@ -74,7 +61,7 @@ def test_shutdown_grace_is_bounded(grace):
 def test_reference_results_and_cleanup_are_preserved(monkeypatch, tmp_path, capsys, outcome, code, mode):
     unowned = tmp_path / "keep.pt"
     unowned.write_text("caller artifact")
-    paths, settings, outcomes, forwarded, processes = [], [], [], [], []
+    paths, settings, stages, outcomes, forwarded, processes = [], [], [], [], [], []
 
     class ReferenceReport:
         def __init__(self):
@@ -113,6 +100,7 @@ def test_reference_results_and_cleanup_are_preserved(monkeypatch, tmp_path, caps
                 stage.write_text("disposable stage")
                 paths.extend((path, stage))
                 settings.append(deepcopy(args))
+                stages.append(deepcopy(self.options.stage_init_args))
                 if outcome == "INTERRUPT":
                     raise KeyboardInterrupt
                 return outcome
@@ -120,10 +108,13 @@ def test_reference_results_and_cleanup_are_preserved(monkeypatch, tmp_path, caps
 
     def parse_args(arguments):
         forwarded.append(arguments)
+        stage = json.loads(arguments[arguments.index("--stage-init-args") + 1])
         return SimpleNamespace(command=[sys.executable, "-m", "run_sampler"],
                                domain=RectangularDomain((), 2),
                                init_args={"save_path": str(unowned), "orchestrator": {"seed": 123}},
-                               stage_init_args={"save_path": str(unowned)}, cwd=None,
+                               stage_init_args={**stage, "save_path": str(unowned)}, cwd=None,
+                               feedback=arguments[arguments.index("--feedback") + 1],
+                               compare_replay="--compare-replay" in arguments,
                                rtol=0, atol=0, time_limit=600)
 
     class Worker:
@@ -146,11 +137,14 @@ def test_reference_results_and_cleanup_are_preserved(monkeypatch, tmp_path, caps
         def __exit__(self, *_):
             self.close()
 
+    def weighted_feedback(*args):
+        return None
+
     reference = SimpleNamespace(Report=ReferenceReport, Suite=ReferenceSuite, Worker=Worker,
-                                parse_args=parse_args, feedback_request=lambda *args: None,
+                                parse_args=parse_args, feedback_request=weighted_feedback,
+                                decode_draw=lambda *args: None,
                                 drive=lambda *args, **kwargs: SimpleNamespace(samples=16))
     monkeypatch.setattr(runner, "load_checker", lambda directory: reference)
-    monkeypatch.setattr(runner, "suite_factory", lambda checker: checker.Suite)
     monkeypatch.setattr(runner, "native_worker_factory", lambda checker: type("NativeWorker", (), {}))
     assert runner.main(["--mode", mode, "--feedback", "signed"]) == code
     assert len(processes) == int(mode == "hybrid"), "Hybrid mode must launch only one actual worker"
@@ -160,14 +154,42 @@ def test_reference_results_and_cleanup_are_preserved(monkeypatch, tmp_path, caps
     assert unowned.read_text() == "caller artifact"
     assert settings[0]["orchestrator"]["seed"] == 123
     assert settings[0]["orchestrator"]["training_steps"] == 32
-    assert "--feedback" in forwarded[0] and "signed" in forwarded[0]
+    for profile, arguments in zip(("training", "inference"), forwarded, strict=True):
+        # Caller options follow the defaults, so the reference parser lets them win.
+        assert arguments[-2:] == ["--feedback", "signed"]
+        assert "--compare-replay" in arguments
+        assert json.loads(arguments[arguments.index("--domain") + 1]) == runner.DOMAIN
+        assert ("--require-stratified" in arguments) == (profile == "inference")
+    # The trained proposal is handed to a frozen inference stage.
+    assert stages[0]["orchestrator"]["training_steps"] == 0
+    # GammaBoard's weighted toy feedback reaches the worker adapter unchanged.
+    assert reference.feedback_request is weighted_feedback
     prefix = [] if mode == "process" else [("process: Real worker entry point", "PASS" if mode == "hybrid" else "SKIP")]
     if outcome != "INTERRUPT":
         assert settings[1]["orchestrator"]["training_steps"] == 0
-        assert outcomes == prefix + [("training: reference scenario", outcome), ("inference: reference scenario", outcome)]
+        assert set(stages[1]) == {"save_path"}
+        # Without decoded draws, nonuniform weights are reported as unexercised.
+        assert outcomes == prefix + [(f"{profile}: {name}", status) for profile in ("training", "inference")
+                                     for name, status in (("reference scenario", outcome),
+                                                          ("Nonuniform proposal weights", "INCONCLUSIVE"))]
     else:
         assert outcomes == prefix + [("training: Interrupted", "INCONCLUSIVE")]
     assert runner.DEFAULT_ARGS["orchestrator"]["seed"] == 42
+
+
+def test_weight_spread_records_nonuniform_draws_by_kind():
+    def batch(*weights):
+        return SimpleNamespace(weights=np.array(weights))
+
+    draws = iter([batch(6., 6.), None, batch(0., 1., 2.), batch(1., 1.5)])
+    checker = SimpleNamespace(decode_draw=lambda *args: next(draws))
+    spread = runner.weight_spread(checker)
+    assert checker.decode_draw(None, 2, {"kind": "batch"}, b"").weights.tolist() == [6., 6.]
+    assert checker.decode_draw(None, 2, {"kind": "waiting"}, b"") is None
+    checker.decode_draw(None, 3, {"kind": "batch", "training_remaining": 3}, b"")
+    checker.decode_draw(None, 2, {"kind": "batch", "training_remaining": 2}, b"")
+    # Zero weights are excluded; the largest ratio of each kind is retained.
+    assert spread == {"inference": 1., "training": 2.}
 
 
 def test_native_dispatch_preserves_serialization_rng_and_stdout(tmp_path, sampler_settings):
@@ -193,6 +215,8 @@ def test_native_dispatch_preserves_serialization_rng_and_stdout(tmp_path, sample
     domain = RectangularDomain((2,), 2)
     stdout, rng, cwd = sys.stdout, torch.get_rng_state().clone(), Path.cwd()
     with native(options, settings, domain, {"kind": "fresh"}) as worker:
+        assert type(worker.dispatch.sampler) is GammaBoardProcessSampler
+        assert worker.hooks == {"checkpoint_committed": True}
         state = worker.snapshot()
         worker.acknowledge(state)
         response, expected = worker.call("generate", {"max_samples": 3})
@@ -209,4 +233,14 @@ def test_native_dispatch_preserves_serialization_rng_and_stdout(tmp_path, sample
         actual_response, actual = restored.call("generate", {"max_samples": 3})
     assert actual_response == response
     assert actual == expected
+    torch.testing.assert_close(torch.get_rng_state(), rng, rtol=0, atol=0)
+    committed = Path(settings["save_path"]).read_bytes()
+    with native(options, settings, domain, {"kind": "restore", "state": state}) as crashed:
+        crashed.call("generate", {"max_samples": 3})
+        candidate = Path(crashed.snapshot()["orchestrator_snapshot"]["temporary"])
+        crashed.crash()
+        assert crashed.dispatch.sampler is None
+    # A simulated crash sends no commit notice, so the candidate stays unpublished.
+    assert candidate.is_file()
+    assert Path(settings["save_path"]).read_bytes() == committed
     torch.testing.assert_close(torch.get_rng_state(), rng, rtol=0, atol=0)

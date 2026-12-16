@@ -1,0 +1,141 @@
+# e+ e- -> gamma*/Z* -> t t~ at NLO: Legendre moments of the top angle against the electron,
+# integrated in one smooth-reference pass and trained with a glNIS defensive mixture.
+#
+# State preparation (frozen physics; GammaBoard's runtime_overrides cannot change it):
+# GammaLoop with smooth-reference moments (91c6ffaca5b9 or later), generated with
+# `skip_thresholds_that_are_cuts = false` and saved with these runtime settings:
+#
+#   [quantities.t_legendre]
+#   type = "particle"
+#   pdgs = [6]
+#   computation = "moments"
+#   quantity = "CosTheta"
+#   beam_pdg = 11
+#   moments = { basis = "legendre", degree = 2 }
+#
+#   [observables.t_legendre]
+#   quantity = "t_legendre"
+#   domain = { type = "moments" }
+#   covariance = { type = "full" }
+#
+#   [subtraction.smooth_reference]
+#   observable = "t_legendre"
+#
+#   [subtraction.local_ct_settings.soft_pinch_damping]
+#   enabled = true
+#
+# Optional: `[general.loop_rotation]` (x-space orbit averaging) and stability rotations.
+# GammaBoard must link the same GammaLoop and support `reject_flagged_rows`.
+#
+# Bins 0, 1, 2 of the moments domain are M_k = int P_k(cos theta) dsigma. With
+# dsigma/dc = 3/8 (1 + c^2) sigma_T + 3/4 (1 - c^2) sigma_L + 3/4 c sigma_A:
+#   M0 = sigma_T + sigma_L,  M1 = sigma_A / 2,  M2 = sigma_T / 10 - sigma_L / 5,
+#   A_FB = 3/2 M1 / M0.
+# residual_afb = 3/2 M1 - A0 M0 integrates to M0 (A_FB - A0) for any finite A0, so A0 only
+# sets the training variance; the default is the NLO value at sqrt(s) = 400 GeV (alphaLoop,
+# MG5_aMC@NLO), checked by GammaLoop's epem_az_ttx_afb acceptance test.
+# Optional diagnostics: templates/tasks/gammaboard_nis/smooth_moments_diagnostics.toml.
+
+name = '$(run_name:"epem_az_ttx")_NLO_smooth_moments_$(seed:0)'
+
+[replacements]
+run_name = "epem_az_ttx"
+state_folder = "states/gammaboard_nis/epem_az_ttx/NLO/state_smooth_moments"
+integrand_name = "NLO"
+moments_observable = "t_legendre"
+# -A0 in residual_afb = 3/2 M1 - A0 M0.
+minus_afb_reference = -0.2911
+training_component = "residual_afb"
+sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
+seed = 0
+train_steps = 1_000
+train_batch_size = 10_000
+train_samples = 10_000_000
+sample_samples = 100_000_000
+uniform_fraction = 0.05
+use_gpu = true
+evaluator_batch_size = 32_768
+max_generation_size = 262_144
+
+[evaluator]
+kind = "gammaloop"
+state_folder = "$(state_folder:states/gammaboard_nis/epem_az_ttx/NLO/state_smooth_moments)"
+integrand_name = "$(integrand_name:NLO)"
+momentum_space = false
+reject_flagged_rows = true
+training_projection = { component = '$(training_component:"residual_afb")' }
+
+# GammaLoop's own channels in x-space: supergraphs are a discrete axis of the proposal, and
+# GammaLoop multichannels over its loop-momentum bases. The sampler needs a rectangular
+# domain, so sample the channels too (`channel_sampling = "monte_carlo"`) only when every
+# selected graph has as many channels. `channel_weight = "ose"` needs channel definitions
+# `around = "lmb(...)"` saved with the state.
+[evaluator.runtime_overrides.sampling]
+graphs = '$(graph_sampling:"monte_carlo")'
+orientations = "summed"
+sampling_multichanneling = true
+sampling_channels = '$(channel_sampling:"summed")'
+sampling_channel_weight = '$(channel_weight:"map_density")'
+
+[evaluator.observable_components]
+M0 = { observable = '$(moments_observable:"t_legendre")', bins = [[0, 1.0]] }
+M1 = { observable = '$(moments_observable:"t_legendre")', bins = [[1, 1.0]] }
+M2 = { observable = '$(moments_observable:"t_legendre")', bins = [[2, 1.0]] }
+sigma_T = { observable = '$(moments_observable:"t_legendre")', bins = [[0, 0.6666666666666666], [2, 3.3333333333333335]] }
+sigma_L = { observable = '$(moments_observable:"t_legendre")', bins = [[0, 0.3333333333333333], [2, -3.3333333333333335]] }
+sigma_A = { observable = '$(moments_observable:"t_legendre")', bins = [[1, 2.0]] }
+residual_afb = { observable = '$(moments_observable:"t_legendre")', bins = [[1, 1.5], [0, "$(minus_afb_reference:-0.2911)"]] }
+
+[evaluator.preprocessing]
+read_only = true
+
+[[task_queue]]
+name = "train"
+kind = "sample"
+publish_result = false
+stop_condition = { max_samples = "$(train_samples:10_000_000)" }
+accumulator = { config = { kind = "vector", components = ["M0", "M1", "M2", "sigma_T", "sigma_L", "sigma_A", "residual_afb"], training_projection = { kind = "component", name = '$(training_component:"residual_afb")' } } }
+
+[task_queue.sampler.config]
+kind = "process_sampler"
+command = '$(sampler_command:["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
+cwd = "$resources/.."
+
+[task_queue.sampler.config.args]
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_az_ttx")/NLO_smooth_moments_seed_$(seed:0).pt'
+module = { kind = "mixed flow", uniform_fraction = "$(uniform_fraction:0.05)" }
+
+[task_queue.sampler.config.args.orchestrator]
+kind = "rectangular"
+seed = "$(seed:0)"
+training_steps = "$(train_steps:1_000)"
+training_batch_size = "$(train_batch_size:10_000)"
+use_gpu = "$(use_gpu:true)"
+loss = { kind = "kl_divergence" }
+
+[task_queue.queue_tuning]
+max_batch_size = "$(evaluator_batch_size:32_768)"
+max_generation_size = "$(max_generation_size:262_144)"
+
+# A fresh frozen stage of the trained proposal; restoring the finished "train" task would not sample.
+[[task_queue]]
+name = "sample"
+kind = "sample"
+stop_condition = { max_samples = "$(sample_samples:100_000_000)" }
+accumulator = { config = "gammaloop" }
+
+[task_queue.sampler]
+from_stage = "train"
+
+[task_queue.sampler.config]
+kind = "process_sampler"
+command = '$(sampler_command:["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
+cwd = "$resources/.."
+
+[task_queue.sampler.config.args]
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_az_ttx")/NLO_smooth_moments_seed_$(seed:0)_inference.pt'
+orchestrator = { training_steps = 0 }
+
+[task_queue.queue_tuning]
+max_batch_size = "$(evaluator_batch_size:32_768)"
+max_generation_size = "$(max_generation_size:262_144)"

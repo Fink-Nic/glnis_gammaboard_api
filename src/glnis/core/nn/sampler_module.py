@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 
 from dataclasses import dataclass, field
 import io
+import math
 
 import numpy as np
 import torch
@@ -142,6 +143,14 @@ class MixedFlowConfig(Config):
     discrete_dims_first: bool = True
     flow: dict = field(default_factory=dict)
     discrete: dict = field(default_factory=dict)
+    uniform_fraction: float = 0.0
+
+    def __post_init__(self):
+        # 0 keeps the pure flow; 1 would remove the trainable flow from the proposal.
+        value = self.uniform_fraction
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
+            raise ValueError("module.uniform_fraction must be a real number in [0, 1)")
+        self.uniform_fraction = float(value)
 
 
 class MixedFlow(RectangularSamplerModule):
@@ -182,6 +191,54 @@ class MixedFlow(RectangularSamplerModule):
 
 
     def prob(self, xs: Tensor, c: Tensor | None = None) -> Tensor:
+        q = self._flow_prob(xs, c)
+        return self._mix_prob(xs, q) if self.cfg.uniform_fraction else q
+
+    def sample(self, n_samples: int, c: Tensor | None = None, return_prob: bool = False) -> Tensor | tuple[Tensor, Tensor]:
+        """Sample from the proposal, optionally returning the probabilities of the samples."""
+        x, prob = self._flow_sample(n_samples, c)
+        if self.cfg.uniform_fraction:
+            x, prob = self._mix_uniform(x, prob, c)
+        return (x, prob) if return_prob else x
+
+    def _mix_uniform(self, x: Tensor, q: Tensor, c: Tensor | None) -> tuple[Tensor, Tensor]:
+        """Replace a uniform_fraction of the flow draws by uniform draws, scoring all with the mixture.
+
+        Every row is scored with the full mixture density, whichever component drew it.
+        Uniform candidates are drawn for every row so that shapes stay static. An invalid
+        flow draw keeps an invalid density even if a uniform draw replaces it: the flow
+        then does not sample the density used for scoring.
+        """
+        n = x.shape[0]
+        failed = ~(torch.isfinite(q) & torch.isfinite(x).all(dim=1))
+        columns = [torch.randint(k, (n, 1), device=x.device) for k in self.discrete_cardinalities]
+        continuous = torch.rand((n, self.continuous_dims), device=x.device, dtype=x.dtype)
+        parts = [torch.cat(columns, dim=1).to(x.dtype)] if columns else []
+        parts = parts + [continuous] if self.cfg.discrete_dims_first else [continuous] + parts
+        uniform = torch.cat(parts, dim=1)
+        # Choose the branch at double precision even for a float32 flow. A
+        # float32 selector quantizes small fractions in steps of 2**-24.
+        use_uniform = torch.rand(n, device=x.device, dtype=torch.float64) < self.cfg.uniform_fraction
+        x = torch.where(use_uniform[:, None], uniform, x)
+        q = torch.where(use_uniform, self._flow_prob(uniform, c), q)
+        return x, self._mix_prob(x, torch.where(failed, torch.nan, q))
+
+    def _mix_prob(self, xs: Tensor, q: Tensor) -> Tensor:
+        """(1 - e) q + e u, with u the normalized uniform density on the internal rectangle.
+
+        The unit continuous cube and the discrete cardinalities give u = 1 / prod(cardinalities)
+        inside the rectangle and 0 outside, so in-domain points have density >= e * u
+        for any condition. Invalid flow densities (NaN or inf) are propagated, not floored.
+        """
+        discrete, continuous = self._to_disc_cont_tensor(xs)
+        inside = ((continuous >= 0) & (continuous <= 1)).all(dim=1)
+        for i, cardinality in enumerate(self.discrete_cardinalities):
+            inside = inside & (discrete[:, i] >= 0) & (discrete[:, i] < cardinality)
+        epsilon = self.cfg.uniform_fraction
+        floor = epsilon / math.prod(self.discrete_cardinalities)
+        return (1 - epsilon) * q + inside.to(q.dtype) * floor
+
+    def _flow_prob(self, xs: Tensor, c: Tensor | None = None) -> Tensor:
         if xs.ndim != 2 or xs.shape[1] != len(self.discrete_cardinalities) + self.continuous_dims:
             raise ValueError("prob requires complete internal coordinates")
         if self.discrete_flow is None:
@@ -203,29 +260,16 @@ class MixedFlow(RectangularSamplerModule):
             prob_discrete = self.discrete_flow.prob(xs_discrete, c=condition)
         return prob_discrete * prob_continuous
 
-    def sample(self, n_samples: int, c: Tensor | None = None, return_prob: bool = False) -> Tensor | tuple[Tensor, Tensor]:
-        """Sample from the flow model.
-
-        Args:
-            n_samples: Number of samples to draw.
-            c: Optional conditioning tensor.
-            return_prob: Whether to return the probability of the samples.
-
-        Returns:
-            A tensor of samples drawn from the model, optionally with their probabilities.
-
-        """
+    def _flow_sample(self, n_samples: int, c: Tensor | None = None) -> tuple[Tensor, Tensor]:
+        """Sample from the flow model, returning the samples and their flow probabilities."""
         if self.discrete_flow is None:
-            x_continuous, prob_continuous = self.continuous_flow.sample(
+            return self.continuous_flow.sample(
                 n=n_samples,
                 c=c,
                 return_prob=True,
                 device=self.dummy.device,
                 dtype=self.dummy.dtype,
             )
-            if return_prob:
-                return x_continuous, prob_continuous
-            return x_continuous
         if self.cfg.discrete_dims_first:
             x_discrete, prob_discrete = self.discrete_flow.sample(
                 n=n_samples,
@@ -262,10 +306,7 @@ class MixedFlow(RectangularSamplerModule):
                 dtype=self.dummy.dtype,
             )
             x = torch.cat((x_continuous, x_discrete.to(x_continuous.dtype)), dim=1)
-
-        if return_prob:
-            return x, prob_discrete * prob_continuous
-        return x
+        return x, prob_discrete * prob_continuous
 
     def to_disc_cont(self, xs: Tensor) -> tuple[NDArray, NDArray]:
         """Split a sampled tensor into discrete and continuous parts based on the flow's configuration."""
@@ -291,7 +332,18 @@ class MixedFlow(RectangularSamplerModule):
             c = torch.as_tensor(c, device=self.dummy.device, dtype=self.dummy.dtype)
         with torch.no_grad():
             res = self.discrete_flow.discrete_mass(subspace, c=c)
-        return res[0].item() if res is not None else None
+        if res is None:
+            return None
+        mass, epsilon = res[0], self.cfg.uniform_fraction
+        if epsilon:
+            # Holes (negative values) marginalize the uniform component exactly.
+            uniform = 1.0
+            row = subspace if subspace.ndim == 1 else subspace[0]
+            for value, cardinality in zip(row.tolist(), self.discrete_cardinalities):
+                if value >= 0:
+                    uniform *= (value < cardinality) / cardinality
+            mass = (1 - epsilon) * mass + epsilon * uniform
+        return mass.item()
 
     def _to_disc_cont_tensor(self, xs: Tensor) -> tuple[Tensor, Tensor]:
         """Split a sampled tensor into discrete and continuous parts based on the flow's configuration."""

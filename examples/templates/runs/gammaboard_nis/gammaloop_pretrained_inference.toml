@@ -3,7 +3,7 @@
 # trained model. Default process is e+e- -> a* -> ttxh @ NLO for the graph GL30
 # =============================================================================
 
-name = '$(run_name:"epem_a_ttxh")_$(integrand_name:"NLO_MSbar")_$(seed:0)_$(graph_group:8)'
+name = '$(run_name:"epem_a_ttxh")_$(integrand_name:"NLO_MSbar")_$(seed:1)_$(graph_group:8)_pretrained'
 target = { kind = "vector", components = '$(target:{ real = -1.1848e-04 })' }
 target_error = '$(target_error:{})'
 
@@ -16,7 +16,8 @@ target = { real = -1.1848e-04 }
 target_error = {}
 sampler_command = ["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"]
 load_path = "/this_will_fail/non_exisiting_model_snapshot.pt" # Required to be overwritten
-seed = 0
+# Supply a seed distinct from training and every other inference run.
+seed = 1
 sample_samples = 1_000_000_000
 use_gpu = true
 gpu_id = "auto"
@@ -25,7 +26,7 @@ model_batch_size = 32_768
 evaluator_batch_size = 32_768
 max_generation_size = 262_144
 # execution = { kind = "eager" }
-# Eager by default. To enable compilation, replace with
+# This template opts into compilation. Use the eager setting above to disable it.
 execution = { kind = "torch_compile", backend = "inductor", sample = { fullgraph = true, dynamic = true, mode = "default" }, prob = { fullgraph = true, dynamic = false, mode = "default" } }
 # Set either method to false to keep it eager. Static CUDA graphs use
 # sample = { fullgraph = true, dynamic = false, mode = "reduce-overhead" }
@@ -51,7 +52,7 @@ commands = []
 name = "sample"
 kind = "sample"
 publish_result = true
-stop_condition = { max_samples = "$(train_samples:1_000_000_000_000)" }
+stop_condition = { max_samples = "$(sample_samples:1_000_000_000)" }
 accumulator = { config = "gammaloop" }
 
 [task_queue.sampler.config]
@@ -61,12 +62,12 @@ cwd = "$resources/.."
 # Domain/evaluator_metadata are provided by GammaBoard, not args.
 
 [task_queue.sampler.config.args]
-save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_OS")/graph_group_$(graph_group:8)_seed_$(seed:0).pt'
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_OS")/graph_group_$(graph_group:8)_seed_$(seed:1)_pretrained.pt'
 load_path = '$(load_path:"/this_will_fail/non_exisiting_model_snapshot.pt")'
 
 [task_queue.sampler.config.args.orchestrator]
 kind = "rectangular"
-seed = "$(seed:0)"
+seed = "$(seed:1)"
 training_steps = 0
 max_batch_size = "$(model_batch_size:32_768)"
 use_gpu = "$(use_gpu:true)"

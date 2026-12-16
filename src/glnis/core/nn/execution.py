@@ -34,6 +34,20 @@ class TorchCompileConfig(Config):
             if options is not False:
                 options = {} if options is True else deepcopy(options)
                 options["options"] = {"fallback_random": True, **options.get("options", {})}
+                # torch.compile rejects mode together with options. Resolve the mode
+                # to its Inductor preset, as torch.compile does; explicit options,
+                # including fallback_random, take precedence over the preset.
+                mode = options.pop("mode", None)
+                if mode and mode != "default":
+                    if options.get("backend", self.backend) != "inductor":
+                        raise ValueError(f"execution.{name}.mode is only supported by the inductor backend")
+                    from torch._inductor import list_mode_options
+
+                    modes = list_mode_options()
+                    if mode not in modes:
+                        raise ValueError(f"execution.{name}.mode must be one of: {', '.join(modes)}")
+                    preset = list_mode_options(mode, options.get("dynamic", dynamic))
+                    options["options"] = {**preset, **options["options"]}
                 setattr(self, name, {"fullgraph": True, "dynamic": dynamic, **options})
 
 
@@ -53,9 +67,5 @@ class TorchCompileExecution(SamplerExecution):
                 # Preserve the arithmetic used by our compilation benchmarks
                 # across Triton's default change, while honoring user overrides.
                 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-            options.pop("mode", None) # Need to update pytorch to support both mode and options
+                self.cuda_graphs |= bool(options["options"].get("triton.cudagraphs", False))
             setattr(self, name, torch.compile(getattr(module, name), **options))
-            self.cuda_graphs |= options["backend"] == "inductor" and (
-                options.get("mode") in ("reduce-overhead", "max-autotune")
-                or (options.get("options") or {}).get("triton.cudagraphs", False)
-            )

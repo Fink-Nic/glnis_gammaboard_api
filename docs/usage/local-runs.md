@@ -78,6 +78,7 @@ sampler.feedback(Feedback(values))
 Feedback is raw and unweighted. Sample weights already include the inverse
 proposal probability, coordinate Jacobian, and any integration correction.
 The sampler applies the mapping part of that correction to training feedback.
+GammaBoard workers instead receive weighted values through `GammaBoardProcessSampler`.
 See [the numerical contract](../implementation/sampling-and-feedback.md).
 
 ## Read-only services

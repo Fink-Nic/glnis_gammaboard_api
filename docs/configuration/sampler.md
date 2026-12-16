@@ -8,13 +8,13 @@ process `args` object. Source:
 | --- | --- | --- | --- |
 | `kind` | string | `default` | Adapter implementation; currently only `default` is accepted |
 | `save_path` | path string or Python `None` | `None` | Destination of the binary checkpoint; required when saving |
-| `load_path` | path string or Python `None` | `None` | Proposal binary from a previous stage; starts fresh training state, not exact run recovery |
+| `load_path` | path string or Python `None` | `None` | Existing proposal binary from a previous stage; starts fresh training state, not exact run recovery |
 | `module` | table | `{}` | Proposal-module configuration; defaults to a mixed flow |
 | `orchestrator` | table | `{}` | Generation/training configuration; defaults to rectangular orchestration |
 | `mapping` | table or Python `None` | `None` | Optional layered coordinate mapping |
 | `parser` | table or Python `None` | `None` | Metadata-parser settings |
 | `graph_properties` | table or Python `None` | `None` | Explicit graph data used by mapping layers |
-| `evaluator_metadata` | table or Python `None` | `None` | Evaluator context, including optional GammaLoop state identifiers |
+| `evaluator_metadata` | table or Python `None` | `None` | Evaluator context, including optional GammaLoop state identifiers, directly or as a GammaBoard `group_mean` child |
 
 `kind` is accepted by the constructor, rather than stored as a field of
 `GammaBoardSamplerConfig`. Python callers may pass a `cfg` instance instead of

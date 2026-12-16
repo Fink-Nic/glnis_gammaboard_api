@@ -152,10 +152,24 @@ max_generation_size = "$(max_generation_size:262_144)"
 name = "sample"
 kind = "sample"
 stop_condition = { max_samples = "$(sample_samples:1_000_000_000)" }
-# from_name restores the completed module, optimizer/status and RNG. This is
-# inference because the training horizon is complete; no fresh stage is needed.
-sampler = { from_name = "train" }
 accumulator = { config = "gammaloop" }
+
+# Completed training stays FINISHED, so restoring "train" would not sample.
+# A fresh frozen stage continues its proposal with a separate checkpoint and
+# otherwise inherits the training settings.
+[task_queue.sampler]
+from_stage = "train"
+
+[task_queue.sampler.config]
+kind = "process_sampler"
+command = '$(sampler_command:["../../../../glnis_gammaboard_api/.venv/bin/glnis-gammaboard-sampler"])'
+cwd = "$resources/.."
+
+[task_queue.sampler.config.args]
+save_path = 'artifacts/gammaboard_nis_checkpoints/$(run_name:"epem_a_ttxh")/$(integrand_name:"NLO_OS")/graph_group_$(graph_group:8)_seed_$(seed:0)_inference.pt'
+
+[task_queue.sampler.config.args.orchestrator]
+training_steps = 0
 
 [task_queue.queue_tuning]
 max_batch_size = "$(evaluator_batch_size:32_768)"

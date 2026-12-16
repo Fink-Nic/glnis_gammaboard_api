@@ -25,24 +25,29 @@ From: python:3.13-slim-bookworm
     export DEBIAN_FRONTEND=noninteractive
     export PIP_DISABLE_PIP_VERSION_CHECK=1
     apt-get update
-    # g++ remains available for torch.compile at runtime. Git is needed for
-    # the GammaBoard process API dependency, not for checking out this project.
-    apt-get install -y --no-install-recommends ca-certificates git g++
+    # g++ and the OpenSSL program remain available for torch.compile at runtime.
+    # Git is needed for the GammaBoard process API dependency, not for checking
+    # out this project.
+    apt-get install -y --no-install-recommends ca-certificates git g++ openssl
     python -m pip install --only-binary=:all: --index-url '{{ TORCH_INDEX }}' 'torch=={{ TORCH_VERSION }}'
+    # GammaBoard's process SDK, like the optional companion, compiles Rust when
+    # installed from source. The build-only toolchain is removed afterwards.
+    apt-get install -y --no-install-recommends curl
+    export CARGO_HOME=/build-cargo RUSTUP_HOME=/build-rustup
+    export CARGO_BUILD_JOBS='{{ BUILD_CORES }}'
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh
+    sh /tmp/rustup.sh -y --profile minimal --no-modify-path
+    export PATH="/build-cargo/bin:$PATH"
     case '{{ WITH_GAMMALOOP }}' in
         0) python -m pip install /build-src ;;
         1)
-            apt-get install -y --no-install-recommends curl make pkg-config m4 libgmp-dev libmpfr-dev libmpc-dev
-            export CARGO_HOME=/build-cargo RUSTUP_HOME=/build-rustup
-            export CARGO_BUILD_JOBS='{{ BUILD_CORES }}'
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh
-            sh /tmp/rustup.sh -y --profile minimal --no-modify-path
-            export PATH="/build-cargo/bin:$PATH"
+            apt-get install -y --no-install-recommends make pkg-config m4 libgmp-dev libmpfr-dev libmpc-dev
             python -m pip install '/build-src[gammaloop]' /build-src/native/gammaloop
-            rm -rf /build-cargo /build-rustup /tmp/rustup.sh
             ;;
         *) echo 'WITH_GAMMALOOP must be 0 or 1' >&2; exit 2 ;;
     esac
+    rm -rf /build-cargo /build-rustup /tmp/rustup.sh
+    apt-get purge -y --auto-remove curl
     python -m pip check
     mkdir -p /usr/local/share/glnis
     python -m pip freeze > /usr/local/share/glnis/packages.txt

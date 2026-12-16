@@ -30,6 +30,9 @@ the shell. A `.nix-runtime` GC root retains those paths and the interpreter.
 It does not install a Python startup hook or runtime JSON configuration.
 Recreate environments produced by the previous helper once to discard their
 startup hooks. Ordinary editable pip/uv installation also works inside the shells.
+Both shells supply Cargo and rustc because these installs compile GammaBoard's
+process SDK from the Git dependency in `pyproject.toml`. Nix runtimes instead
+build it from the GammaBoard revision in `flake.lock`.
 
 Python edits take effect immediately. Rerun `glnis-dev` from the GammaLoop shell after Rust
 changes; Cargo reuses `native/gammaloop/target`. Editable native builds use the
@@ -75,6 +78,8 @@ installed backend still fail.
 | Change area | Useful tests |
 | --- | --- |
 | Public generation, domains, feedback, masses | [test_gammaboard_sampler.py](../tests/test_gammaboard_sampler.py) |
+| GammaBoard worker (weighted) feedback, conventions in snapshots, owned feedback buffers | [test_process_feedback.py](../tests/test_process_feedback.py) |
+| `group_mean` metadata and packed draws, refusal of nonfinite or malformed feedback | [test_grouped_feedback.py](../tests/test_grouped_feedback.py) |
 | Conditioning and sample/probability identities | [test_flow_modules.py](../tests/test_flow_modules.py) |
 | Spline boundaries, invertibility, and Jacobians | [test_spline_transform.py](../tests/test_spline_transform.py) |
 | Mapping geometry, partitions, raw feedback, PDFs | [test_mapped_sampler.py](../tests/test_mapped_sampler.py), [test_layered_mapping.py](../tests/test_layered_mapping.py) |
@@ -127,33 +132,57 @@ Run the standalone checker from the repository root:
 The [checker](../tests/check_gammaboard_api.py) imports GammaBoard's
 `process_api/check_sampler.py` and `check_common.py` from the sibling
 `../gammaboard` checkout. Use `--gammaboard /path/to/gammaboard` for another location.
+It requires the lifecycle reference of GammaBoard commit `aea1f92c` or later;
+the GammaBoard revision pinned in `flake.lock` contains `check_sampler.py`.
 It runs the reference generation/bounds, feedback ordering, snapshot recovery,
-commit notification, PDF/mass, diagnostics/output, stage, extra-domain and
-toy-integral checks, and prints the reference pass/fail/skip/inconclusive summary.
+pending-feedback recovery, commit notification, PDF/mass, diagnostics/output and
+stage checks, and prints the reference pass/fail/skip/inconclusive summary.
 No server or database is required, and all sampler artifacts use temporary paths.
 `--profile training` or `--profile inference` selects a single profile; the default
-tests both. Additional reference options such as `--feedback signed`, `--init-args`
-and replay tolerances are forwarded.
+tests both. Reference options such as `--feedback signed`, `--init-args`,
+`--stage-init-args`, `--domain` and replay tolerances are forwarded after the
+checker's defaults, so they take precedence.
 
 Default hybrid mode launches the real `python -u -m run_sampler` entry point once,
 checking generation, feedback, checkpoint publication and shutdown. It then
-imports PyTorch and `GammaBoardSampler` once and constructs a new native sampler
+imports PyTorch and `GammaBoardProcessSampler` once and constructs a new native sampler
 for every remaining scenario. The SDK's callback dispatcher and JSON/binary
 serialization are still exercised, and caller RNG states are restored between
 instances. Native checks do not establish process isolation or enforce per-RPC
-timeouts. Use full process mode to exercise those properties. The measured default
-hybrid run completed in about 32 seconds on the development host; one native
-runtime import took about 4 seconds. Full process mode repeats those imports and
-process teardown for every worker.
+timeouts. Use full process mode to exercise those properties. On a single
+shared CPU core, the default hybrid run took about 25 seconds, and process mode
+for the training profile alone about 3 minutes, because it repeats imports and
+teardown for every worker.
 
-Feedback uses raw evaluator values. Stage tests pass top-level `load_path`, a
-separate `save_path`, and acknowledge the prepared stage snapshot before replay;
-a separate check covers proposal-only construction using `load_path`. The
-reference tests that deliberately omit commit notices still omit them, so any
+Native and process workers both use `GammaBoardProcessSampler` and the
+reference's weighted toy feedback, as the worker receives it from GammaBoard. As in the reference, each
+profile constructs one fresh source and then restores its checkpoint chain, with
+numerical replay enabled. The default domain has two strata, a further discrete
+axis and two continuous dimensions, so feedback carries GammaBoard's stratum
+labels. The reference assigns every value to its requested stratum; deliberate
+cross-stratum masking is covered by [test_process_feedback.py](../tests/test_process_feedback.py).
+The training profile's stage check hands the trained proposal to a frozen
+inference stage (`{"orchestrator": {"training_steps": 0}}`) with its own
+`save_path`; the inference profile starts frozen from the initial proposal and
+requires complete stratum masses. Proposal-only `load_path` handoff is covered by
+[test_sampler_stages.py](../tests/test_sampler_stages.py).
+
+A final conditional row per profile reports the largest max/min ratio of the
+weights `1/q` within one draw, and passes only when the proposal was nonuniform.
+The initial proposal is uniform, so the inference profile reports this as
+inconclusive. The default 32 training windows of 16 samples do not complete
+within one 128-sample trajectory, so `FINISHED` and the final training snapshot
+are not exercised. With `--init-args '{"orchestrator": {"training_steps": 4}}'`
+they are: the worker stays `FINISHED` across its snapshots, as the reference's
+replay without an uncommitted snapshot requires. Its finished source then has no
+draws to replay after the stage handoff, so "Source checkpoint after stage
+handoff" is inconclusive; the frozen stage supplies the inference draws.
+
+The reference tests that deliberately omit commit notices still omit them, so any
 recovery-policy mismatch remains visible as a failure. `persisted_output=None`,
-unsupported ragged shapes and unobserved statuses remain explicit skips or
-inconclusive results. Exit codes are 0 for success, 1 for failed checks, 2 for
-setup/inconclusive required checks, and 130 for interruption.
+pending-feedback recovery without training draws and unobserved statuses remain
+explicit skips or inconclusive results. Exit codes are 0 for success, 1 for
+failed checks, 2 for setup/inconclusive required checks, and 130 for interruption.
 
 The checker's own isolation and result-reporting regressions are in
 [test_gammaboard_api_checker.py](../tests/test_gammaboard_api_checker.py).
@@ -177,9 +206,11 @@ including interrupted training-window recovery in separate workers. See the
 [native report](implementation/compilation-native-6d.md) for complete timings
 and bitwise versus numerical recovery checks.
 
-[Execution tests](../tests/test_execution.py) use the eager compiler backend by
-default. To exercise real Inductor compilation and restore pending feedback in a
-fresh process on CPU, set `GLNIS_TEST_COMPILE_BACKEND=inductor`. For CUDA graphs:
+[Execution tests](../tests/test_execution.py) explicitly opt in to compiling
+`sample` and `prob` (`kind="torch_compile"` alone leaves both eager) and use the
+eager compiler backend by default. To exercise real Inductor compilation and
+restore pending feedback in a fresh process on CPU, set
+`GLNIS_TEST_COMPILE_BACKEND=inductor`. For CUDA graphs:
 
 ```bash
 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCHINDUCTOR_COMPILE_THREADS=1 \
@@ -212,10 +243,11 @@ GLNIS_REQUIRE_GAMMALOOP=1 .venv/bin/python -m pytest -q tests/test_rust_extensio
 
 State integration additionally needs real external inputs, supplied through
 `GLNIS_STATE_FOLDER`, `GLNIS_PROCESS_ID`, and `GLNIS_INTEGRAND_NAME`; see
-[test_rust_state_parser.py](../tests/test_rust_state_parser.py). Missing optional
-backends/fixtures can skip tests. Failures inside an installed backend, such as
-binary loading or license errors, should propagate rather than be treated as
-an absent feature.
+[test_rust_state_parser.py](../tests/test_rust_state_parser.py). Run it on an
+amplitude and on a cross section: GammaLoop exports their graphs differently.
+Missing optional backends/fixtures can skip tests. Failures inside an installed
+backend, such as binary loading or license errors, should propagate rather than
+be treated as an absent feature.
 
 The native namespace is `glnis_gammaloop_native._rust`; state parsing imports
 the companion directly. Explicit graph mappings
@@ -242,7 +274,9 @@ Update the manifest and companion lockfile together. Maturin and Nix build with
 lockfile. The flake's single nixpkgs pin supplies the native Rust toolchain too.
 
 Use `nix flake update <input-name>` to update Nix inputs, then refresh the editable
-environment. Coordinate the Nix Python/PyTorch/CUDA pin with GammaBoard. Python
+environment. `nix flake update gammaboard-src` also moves the Nix process SDK,
+which Maturin builds with that revision's `process_api/python/Cargo.lock`.
+Coordinate the Nix Python/PyTorch/CUDA pin with GammaBoard. Python
 editable installs follow `pyproject.toml`; Nix builds use the sources and versions
 selected by the flake. For pinned scientific wheels, update the wheel version,
 Python ABI tag, and checksum together when changing the pin.
@@ -293,10 +327,12 @@ left visible; the application does not patch installed Triton sources.
 GPU selection tests cover visible-device ordering, occupied devices, free-memory
 fallbacks, explicit indices, and CPU selection without requiring actual GPUs.
 
-Apptainer installs prebuilt Python/CUDA packages directly, with an optional
-Rust build for GammaLoop state parsing. The [UBELIX guide](../ops/ubelix/README.md)
-covers Slurm submission, scratch/storage, GPU bindings, and the first-cluster
-validation checklist. There is no Nix installation inside the image.
+Apptainer installs prebuilt Python/CUDA packages directly. A temporary Rust
+toolchain compiles GammaBoard's process SDK, and optionally the companion for
+GammaLoop state parsing; the image retains `g++` and `openssl`, not Rust.
+The [UBELIX guide](../ops/ubelix/README.md) covers Slurm submission,
+scratch/storage, GPU bindings, and the first-cluster validation checklist.
+There is no Nix installation inside the image.
 See [GammaBoard usage](usage/gammaboard.md) for worker commands and license setup.
 
 ## Documentation changes

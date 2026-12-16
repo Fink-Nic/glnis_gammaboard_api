@@ -320,19 +320,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bitvec"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddcec3d12c579d40898fe0a9a358a803c23e9c52ca3c425707f81c9436211837"
-dependencies = [
- "funty",
- "radium",
- "serde",
- "tap",
- "wyz",
-]
-
-[[package]]
 name = "blake3"
 version = "1.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1033,17 +1020,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dot-parser"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cce83b336cd8d9b2718f4e8228a185de6e7a1cfe34f237e8c4acaf1c4141630"
-dependencies = [
- "either",
- "pest",
- "pest_derive",
-]
-
-[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1149,6 +1125,153 @@ dependencies = [
 ]
 
 [[package]]
+name = "feynkit-amplitude"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "feynkit-graph",
+ "feynkit-kinematics",
+ "feynkit-model",
+ "idenso",
+ "linnet",
+ "spenso",
+ "symbolica",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "feynkit-cff"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "bincode",
+ "feynkit-graph",
+ "feynkit-kinematics",
+ "linnet",
+ "serde",
+ "spenso",
+ "symbolica",
+ "symbolica-notation",
+ "thiserror 2.0.21",
+ "three-dimensional-reps",
+ "typed-index-collections",
+]
+
+[[package]]
+name = "feynkit-generator"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "bincode",
+ "bincode-trait-derive",
+ "feynkit-amplitude",
+ "feynkit-graph",
+ "feynkit-kinematics",
+ "feynkit-model",
+ "idenso",
+ "linnet",
+ "num-bigint",
+ "num-rational",
+ "rayon",
+ "regex",
+ "serde",
+ "spenso",
+ "spenso-hep-lib",
+ "symbolica",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "feynkit-graph"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "blake3",
+ "feynkit-kinematics",
+ "feynkit-model",
+ "idenso",
+ "itertools 0.14.0",
+ "linnet",
+ "nu-ansi-term",
+ "once_cell",
+ "serde",
+ "serde_json",
+ "spenso",
+ "symbolica",
+ "symbolica-notation",
+ "symbolica-utils",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "feynkit-kinematics"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "bincode",
+ "bincode-trait-derive",
+ "linnet",
+ "numerica",
+ "schemars",
+ "serde",
+ "spenso",
+ "symbolica",
+ "symbolica-notation",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "feynkit-model"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "bincode",
+ "bincode-trait-derive",
+ "blake3",
+ "linnet",
+ "miniz_oxide",
+ "serde",
+ "serde_json",
+ "symbolica",
+ "symbolica-notation",
+ "thiserror 2.0.21",
+ "vectorize",
+]
+
+[[package]]
+name = "feynkit-observables"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "bincode",
+ "bincode-trait-derive",
+ "blake3",
+ "feynkit-kinematics",
+ "numerica",
+ "schemars",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "spenso",
+ "symbolica-utils",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "feynkit-tensor"
+version = "0.1.0"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "feynkit-graph",
+ "feynkit-kinematics",
+ "idenso",
+ "linnet",
+ "spenso",
+ "symbolica",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "figment"
 version = "0.10.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1203,12 +1326,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "funty"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1235,10 +1352,11 @@ dependencies = [
 [[package]]
 name = "gammaloop-api"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "ahash",
  "bincode",
+ "blake3",
  "chrono",
  "clap",
  "clap_complete",
@@ -1249,6 +1367,9 @@ dependencies = [
  "crossterm",
  "dirs",
  "eyre",
+ "feynkit-cff",
+ "feynkit-generator",
+ "feynkit-graph",
  "figment",
  "gammaloop-tracing-filter",
  "gammaloop-workspace-hack",
@@ -1289,7 +1410,7 @@ dependencies = [
 [[package]]
 name = "gammaloop-tracing-filter"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "chrono",
  "clap",
@@ -1310,7 +1431,7 @@ dependencies = [
 [[package]]
 name = "gammaloop-tracing-filter-macros"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1319,7 +1440,7 @@ dependencies = [
 [[package]]
 name = "gammaloop-workspace-hack"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "ahash",
  "arrayvec",
@@ -1332,8 +1453,6 @@ dependencies = [
  "crossterm",
  "derive_more",
  "derive_more-impl",
- "either",
- "figment",
  "hashbrown 0.17.1",
  "indenter",
  "indexmap",
@@ -1346,6 +1465,8 @@ dependencies = [
  "num-integer",
  "num-traits",
  "numerica",
+ "proc-macro2",
+ "quote",
  "rand 0.8.8",
  "regex-automata",
  "regex-syntax",
@@ -1367,7 +1488,7 @@ dependencies = [
 [[package]]
 name = "gammalooprs"
 version = "0.3.4"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "ahash",
  "base62",
@@ -1381,17 +1502,22 @@ dependencies = [
  "delegate",
  "derive_more",
  "dirs",
- "dot-parser",
  "dyn-clone",
  "enum_dispatch",
  "eyre",
+ "feynkit-amplitude",
+ "feynkit-cff",
+ "feynkit-generator",
+ "feynkit-graph",
+ "feynkit-kinematics",
+ "feynkit-model",
+ "feynkit-observables",
  "gammaloop-tracing-filter",
  "gammaloop-workspace-hack",
  "idenso",
  "include_dir",
  "indicatif",
  "itertools 0.14.0",
- "json5",
  "linnet",
  "momtrop",
  "nu-ansi-term",
@@ -1411,6 +1537,7 @@ dependencies = [
  "spenso",
  "spenso-hep-lib",
  "symbolica",
+ "symbolica-notation",
  "symbolica-utils",
  "tabled",
  "thiserror 2.0.21",
@@ -1482,7 +1609,7 @@ checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
 name = "glnis_gammaboard_api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gammaloop-api",
  "gammalooprs",
@@ -1504,8 +1631,7 @@ dependencies = [
 [[package]]
 name = "graphica"
 version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "118912fe5e24df9c7f36c1211bdeb1a803013b312cc149bd1794b9a0e4ef9c78"
+source = "git+https://github.com/symbolica-dev/symbolica?rev=8eb7c3729d6abefc916decc1bdf0c06536f8af80#8eb7c3729d6abefc916decc1bdf0c06536f8af80"
 dependencies = [
  "ahash",
  "dyn-clone",
@@ -1599,8 +1725,9 @@ dependencies = [
 [[package]]
 name = "idenso"
 version = "0.3.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
+ "ahash",
  "bincode",
  "bincode-trait-derive",
  "blake3",
@@ -1612,6 +1739,7 @@ dependencies = [
  "spenso",
  "spenso-macros",
  "symbolica",
+ "symbolica-notation",
  "symbolica-utils",
  "thiserror 2.0.21",
 ]
@@ -1851,21 +1979,22 @@ dependencies = [
 [[package]]
 name = "linnet"
 version = "0.17.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "ahash",
  "bincode",
  "bincode-trait-derive",
- "bitvec",
- "dot-parser",
  "figment",
  "gammaloop-workspace-hack",
  "getrandom 0.2.17",
- "indenter",
  "indexmap",
  "itertools 0.14.0",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
  "paste",
  "rand 0.8.8",
+ "rayon",
  "serde",
  "symbolica",
  "symbolica-utils",
@@ -2152,6 +2281,7 @@ checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
 dependencies = [
  "num-integer",
  "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -2222,8 +2352,7 @@ dependencies = [
 [[package]]
 name = "numerica"
 version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "836accdb415b7667573bd12676e0b2eb4440e3f60b110038d96a9086f5651c15"
+source = "git+https://github.com/symbolica-dev/symbolica?rev=8eb7c3729d6abefc916decc1bdf0c06536f8af80#8eb7c3729d6abefc916decc1bdf0c06536f8af80"
 dependencies = [
  "ahash",
  "astro-float",
@@ -2609,12 +2738,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "radium"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
-
-[[package]]
 name = "rand"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2904,6 +3027,15 @@ dependencies = [
  "libc",
  "mach2",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -3264,13 +3396,12 @@ checksum = "02ef091d4e8b981dbaa4cc17789d00b53d5d2c001ae689f14e6093f30c529036"
 [[package]]
 name = "spenso"
 version = "0.6.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "ahash",
  "append-only-vec",
  "bincode",
  "bincode-trait-derive",
- "bitvec",
  "colored",
  "delegate",
  "derive_more",
@@ -3290,7 +3421,8 @@ dependencies = [
  "serde",
  "spenso-macros",
  "symbolica",
- "symbolica-typst-atom-payload",
+ "symbolica-notation",
+ "symbolica-typst-plugin",
  "symbolica-utils",
  "tabled",
  "thiserror 2.0.21",
@@ -3300,9 +3432,8 @@ dependencies = [
 [[package]]
 name = "spenso-hep-lib"
 version = "0.1.7"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
- "gammaloop-workspace-hack",
  "idenso",
  "spenso",
  "symbolica",
@@ -3311,7 +3442,7 @@ dependencies = [
 [[package]]
 name = "spenso-macros"
 version = "0.3.2"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3414,8 +3545,7 @@ dependencies = [
 [[package]]
 name = "symbolica"
 version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0965398bbe5063c00b3a0d078d7d3dc57b61819b97e960b73e9a7e9602662795"
+source = "git+https://github.com/symbolica-dev/symbolica?rev=8eb7c3729d6abefc916decc1bdf0c06536f8af80#8eb7c3729d6abefc916decc1bdf0c06536f8af80"
 dependencies = [
  "ahash",
  "append-only-vec",
@@ -3448,9 +3578,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "symbolica-typst-atom-payload"
+name = "symbolica-notation"
 version = "0.1.0"
-source = "git+https://github.com/symbolica-dev/symbolica-typst-plugin?rev=7f869adc14dcf2758bab16aaa25e06eb10ffbfad#7f869adc14dcf2758bab16aaa25e06eb10ffbfad"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
+dependencies = [
+ "roxmltree",
+ "symbolica",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "symbolica-typst-plugin"
+version = "0.1.0"
+source = "git+https://github.com/symbolica-dev/symbolica-typst-plugin?rev=57b7455b37c30f4f87353c0073e49f5225e937ab#57b7455b37c30f4f87353c0073e49f5225e937ab"
 dependencies = [
  "blake3",
  "ciborium",
@@ -3460,7 +3600,7 @@ dependencies = [
 [[package]]
 name = "symbolica-utils"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "bincode",
  "bincode-trait-derive",
@@ -3471,9 +3611,9 @@ dependencies = [
 
 [[package]]
 name = "symjit"
-version = "2.27.1"
+version = "2.27.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32256227fe04f16337a3e4bbe305075e07573be6844b1002581254959988c106"
+checksum = "9d5297d2ef25e396f984747fd0e480aaabb08e40e424f9cd07811efc6b20c140"
 dependencies = [
  "ahash",
  "anyhow",
@@ -3573,12 +3713,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "tap"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "target-lexicon"
@@ -3734,13 +3868,15 @@ dependencies = [
 [[package]]
 name = "three-dimensional-reps"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "bincode",
  "bincode-trait-derive",
+ "clap",
  "itertools 0.14.0",
  "linnet",
  "nu-ansi-term",
+ "schemars",
  "serde",
  "symbolica",
  "tabled",
@@ -4079,14 +4215,18 @@ dependencies = [
 [[package]]
 name = "vakint"
 version = "0.1.2"
-source = "git+https://github.com/alphal00p/gammaloop.git?rev=2e22d46aae9aa987aada970474cec266976cde5b#2e22d46aae9aa987aada970474cec266976cde5b"
+source = "git+https://github.com/alphal00p/gammaloop.git?rev=323cf460c33a8e15bbb1e69fd3f3608477e43488#323cf460c33a8e15bbb1e69fd3f3608477e43488"
 dependencies = [
  "ahash",
  "colored",
  "eyre",
+ "feynkit-tensor",
+ "idenso",
  "log",
  "regex",
  "rug",
+ "spenso",
+ "spenso-macros",
  "symbolica",
  "thiserror 2.0.21",
  "version-compare",
@@ -4097,6 +4237,15 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vectorize"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25e3bbfdfdcc4ea60ce183b1b45c936aacd69fe097ebf137984a32faf80e365b"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "version-compare"
@@ -4611,15 +4760,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
-name = "wyz"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05f360fc0b24296329c78fda852a1e9ae82de9cf7b27dae4b7f62f118f77b9ed"
-dependencies = [
- "tap",
-]
 
 [[package]]
 name = "xprec"

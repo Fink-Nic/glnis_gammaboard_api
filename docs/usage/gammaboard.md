@@ -57,7 +57,8 @@ environment; test imports in that environment when diagnosing Python/library err
 ## Process arguments and paths
 
 GammaBoard supplies `domain` and `evaluator_metadata`. The process `args` table is
-passed directly to `GammaBoardSampler`; it has no local-run `[sampler]` wrapper.
+passed directly to `GammaBoardProcessSampler` (the `GammaBoardSampler` constructor);
+it has no local-run `[sampler]` wrapper.
 For example, inside one sampling task:
 
 ```toml
@@ -100,6 +101,11 @@ The templates live under [templates/runs/gammaboard_nis](../../examples/template
 - Process-specific cards/campaigns under [epem_a_ttxh](../../examples/templates/runs/gammaboard_nis/epem_a_ttxh/),
   [epem_a_ttx](../../examples/templates/runs/gammaboard_nis/epem_a_ttx/), and
   [gg_hhh](../../examples/templates/runs/gammaboard_nis/gg_hhh/).
+- NLO smooth-reference angular moments with GammaLoop's native channels, training on an
+  observable component through a defensive mixture: [epem_z_bbx](../../examples/templates/runs/gammaboard_nis/epem_z_bbx/)
+  and [epem_az_ttx](../../examples/templates/runs/gammaboard_nis/epem_az_ttx/), with optional
+  [diagnostic tasks](../../examples/templates/tasks/gammaboard_nis/smooth_moments_diagnostics.toml).
+  Their headers list the runtime settings the state must be prepared with.
 
 Treat graph indices, targets, budgets and runtime paths as example settings.
 Match them to the state actually generated; titles and historical graph labels
@@ -129,23 +135,48 @@ See GammaBoard's [CLI reference](../../../gammaboard/docs/local-cli.md).
 
 The baseline's `train` task uses `publish_result=false` and a vector accumulator,
 so training does not publish inference estimates or request observable output.
-Its `sample` task uses `sampler = { from_name = "train" }` and starts a fresh
-observable accumulator. The restored sampler is in inference once its training
-horizon has completed. Keep `train_samples >= train_steps * train_batch_size`;
-equality makes the displayed training progress match the requested windows.
+Its `sample` task hands the trained proposal to a fresh inference stage with
+`from_stage = "train"`, an explicit process-sampler `config` whose `args` set
+`orchestrator.training_steps = 0` and a separate `save_path`, and a fresh observable
+accumulator. Restoring the completed training task with `{ from_name = "train" }`
+would return `FINISHED`, which is permanent. Without its own `orchestrator.seed`,
+the stage derives a seed from the training seed instead of repeating its draws; give
+several stages of one source distinct explicit seeds (see
+[fresh stages](../implementation/checkpoints-and-stages.md#fresh-stages)). Keep
+`train_samples >= train_steps * train_batch_size`; equality makes the displayed
+training progress match the requested windows.
 
 Draws report `training_remaining`. Full outstanding windows report `WAITING`;
 feedback advances the optimizer, and completed training stops requesting feedback.
-Feedback values are raw evaluator values with GammaBoard's stratum mask. The
-sampler applies its mapping corrections; do not apply proposal weights again.
+GammaBoard sends each projected evaluator value multiplied by the draw's complete
+weight (the sampler weight times any batch-transform factors), with its stratum
+mask. The worker entry point uses `GammaBoardProcessSampler`, which removes only
+the proposal's `1/q`, so training uses the mapped value times the outer factors.
+Do not divide feedback by the weights or send raw values to the worker; see the
+[feedback conventions](../implementation/sampling-and-feedback.md#feedback-conventions-and-correction-ownership).
+
+Feedback containing NaN or infinite values, in any row, raises `ValueError`
+before training state changes, as do malformed stratum labels; nothing is clipped
+or masked to zero. Set `reject_flagged_rows = true` on the GammaLoop evaluator
+(also when it is a `group_mean` child) so that rows GammaLoop flags as NaN or
+unstable fail their batch instead of reaching the sampler; see the
+[refused values](../implementation/sampling-and-feedback.md#values-that-are-refused).
 
 Configure `save_path` before using GammaBoard: this sampler requires it for
 `snapshot()`, including inference snapshots. GammaBoard's periodic checkpointing,
 completion and shutdown can request snapshots. The sampler prepares its file and
 publishes it on `checkpoint_committed`; retain that binary alongside the database.
+A worker can stop after the database save but before that notice. Recovery then reads
+the prepared `<save_path>.*.tmp` file, so do not remove these files while their run or
+stage may still be resumed. If no file matches a snapshot with training progress,
+[recovery fails](../implementation/checkpoints-and-stages.md#exact-recovery)
+instead of continuing with another proposal.
 Exact recovery (`from_snapshot`) and a fresh stage (`from_stage`) have different
 reset/override rules. Follow [checkpoints and stages](../implementation/checkpoints-and-stages.md),
 including a separate destination for a new stage that must preserve its source.
+Checkpoints from workers that treated weighted feedback as raw lack
+`weighted_feedback` and cannot be resumed; start a new run from their published
+proposal with top-level `load_path`.
 
 ## GammaLoop inputs
 
@@ -155,6 +186,12 @@ mismatch requires regeneration with the matching build/runtime. The ordinary
 core process sampler can be used with GammaBoard's native GammaLoop evaluator.
 Optional coordinate mappings are described separately in
 [mapping configuration](../configuration/mappings.md).
+
+A GammaLoop evaluator wrapped in GammaBoard's `group_mean` (`views = n`) is
+supported without a mapping. The sampler then draws the packed `n * d` continuous
+coordinates as one point and trains on the group mean; it refuses a `mapping`, a
+domain that does not pack whole views, and malformed or nested group metadata.
+See [grouped observations](../implementation/sampling-and-feedback.md#grouped-observations).
 
 ## Compilation and the process deadline
 

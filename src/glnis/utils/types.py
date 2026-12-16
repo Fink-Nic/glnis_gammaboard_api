@@ -1,6 +1,7 @@
 # type: ignore
 from collections.abc import Iterator, Mapping
 import functools, itertools
+import math
 from dataclasses import asdict, dataclass, field
 from time import perf_counter
 from typing import Any, ClassVar, Dict, Iterable, List, Self
@@ -860,20 +861,54 @@ class RectangularTrainingStatus:
         self.num_generated += n_samples
         self.produced_batches += 1
 
-    def add_feedback_data(self, weights: NDArray) -> None:
-        weights = torch.as_tensor(weights, dtype=self.ingested_weights.dtype, device=self.ingested_weights.device)
-        n_weights = weights.shape[0]
-        if weights.ndim != 1 or self.num_ingested + n_weights > self.num_generated:
-            raise ValueError("feedback exceeds the generated training samples")
-        if n_weights == self.training_batch_size:
-            self.ingested_weights = weights
-        else:
-            self.ingested_weights[self.num_ingested:self.num_ingested + n_weights] = weights
-        self.num_ingested += n_weights
+    def add_feedback_data(self, weights: NDArray, *, importance_weighted: bool = False) -> None:
+        """Copy training targets for the oldest unconsumed generated samples.
 
-        if self.test_ready_for_training() and n_weights > 0:
-            values = self.ingested_weights.cpu().numpy(force=True) / self.generated_probs.cpu().numpy(force=True)
-            self.result.add_values(values, strata=self.generated_strata)
+        Targets are raw values including coordinate corrections. Importance-weighted
+        values already include each sample's generated weight ``1/q``; the retained
+        ``q`` removes it here, so the loss and statistics divide by ``q`` only once.
+        Invalid feedback raises before any buffer, counter or statistic changes. The
+        feedback completing a window is refused if any weighted value ``target/q``
+        of that window is too large for the running statistics or the loss.
+        """
+        values = torch.as_tensor(weights, dtype=torch.float64, device=self.ingested_weights.device)
+        if values.ndim != 1 or self.num_ingested + values.shape[0] > self.num_generated:
+            raise ValueError("feedback exceeds the generated training samples")
+        n_weights = values.shape[0]
+        window = slice(self.num_ingested, self.num_ingested + n_weights)
+        completes_window = n_weights > 0 and window.stop == self.num_generated == self.training_batch_size
+        if importance_weighted:
+            values = values * self.generated_probs[window].to(torch.float64)
+        targets = values.to(self.ingested_weights.dtype)
+        if not torch.isfinite(targets).all():
+            raise ValueError("training feedback must be finite in the training precision")
+        if completes_window:
+            weighted = self._weighted_values(torch.cat((self.ingested_weights[:window.start], targets)))
+        # Assign into the owned buffer; never retain caller-owned feedback memory.
+        self.ingested_weights[window] = targets
+        self.num_ingested += n_weights
+        if completes_window:
+            self.result.add_values(weighted, strata=self.generated_strata)
+
+    def _weighted_values(self, targets: Tensor) -> NDArray:
+        """A complete window's ``target/q`` in float64, refusing values its statistics cannot hold.
+
+        Squares of float32 values overflow from about 1.8e19, so statistics always
+        use float64. Their largest intermediate is (difference of means)^2 * n_run *
+        n_window: the factor 2^-40 keeps it finite up to n_run * n_window = 2^77, so
+        an accepted window cannot make later ones fail. The loss evaluates the same
+        ratio, and its normalization the running mean, in the training precision.
+        """
+        probs = self.generated_probs.to(torch.float64).numpy(force=True)
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            weighted = targets.to(torch.float64).numpy(force=True) / probs
+        limit = min(torch.finfo(targets.dtype).max, 2. ** -40 * math.sqrt(torch.finfo(torch.float64).max))
+        valid = np.abs(weighted) <= limit
+        if not valid.all():
+            index = int(np.argmin(valid))
+            raise ValueError(f"training window sample {index} has weighted value {weighted[index]:.3g}; "
+                             f"its statistics require finite values up to {limit:.3g}")
+        return weighted
 
     def test_ready_for_training(self) -> bool:
         return self.num_generated == self.training_batch_size and self.num_ingested == self.training_batch_size
@@ -894,20 +929,22 @@ class RectangularTrainingStatus:
         self.inference = True
 
     def set_training(self) -> None:
+        # Snapshots serialize complete buffers as strict JSON, including rows that
+        # are not filled yet; uninitialized memory can hold NaN.
         if self.generated_probs is None:
-            self.generated_probs = torch.empty(
+            self.generated_probs = torch.zeros(
                 (self.training_batch_size,), dtype=torch.float64
             )
         if self.generated_samples is None:
-            self.generated_samples = torch.empty(
+            self.generated_samples = torch.zeros(
                 (self.training_batch_size, self.sample_dim), dtype=torch.float64
             )
         if self.ingested_weights is None:
-            self.ingested_weights = torch.empty(
+            self.ingested_weights = torch.zeros(
                 (self.training_batch_size,), dtype=torch.float64
             )
         if self.generated_strata is None and self._strat_dim > 0:
-            self.generated_strata = np.empty(
+            self.generated_strata = np.zeros(
                 (self.training_batch_size, self._strat_dim), dtype=np.uint64
             )
         self.inference = False

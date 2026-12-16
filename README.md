@@ -6,8 +6,11 @@ and development guidance.
 
 ## Python installation
 
-Use Python 3.13. The core Python package requires no Rust toolchain, Symbolica
-license, or GammaLoop installation:
+Use Python 3.13. The core Python package requires no Symbolica license or
+GammaLoop installation. Its `gammaboard-process` dependency, GammaBoard's process
+SDK from the `main` branch, compiles a Rust extension when installed, so
+installation needs Git and a Rust toolchain (`cargo`). Both Nix development shells
+supply them:
 
 ```bash
 uv venv --python python3.13 .venv
@@ -29,8 +32,9 @@ Optional-backend runtime setup is covered in the
 
 ## Nix builds and editable development
 
-The flake currently targets Linux x86_64. It pins Python and the scientific
-runtime through [flake.lock](flake.lock).
+The flake currently targets Linux x86_64. Through [flake.lock](flake.lock) it pins
+Python, the scientific runtime and the GammaBoard revision whose process SDK the
+runtimes compile; GammaBoard expects the SDK from its own revision.
 
 ```bash
 nix build .#runtime            # core runtime; also the default package
@@ -61,7 +65,8 @@ apptainer build --force glnis.sif apptainer.def
 ```
 
 The definition installs Python packages directly, including prebuilt CUDA-enabled
-PyTorch wheels. It requires neither Nix nor Docker on the host. The optional
+PyTorch wheels. It requires neither Nix nor Docker on the host. A temporary Rust
+toolchain compiles GammaBoard's process SDK and is removed afterwards. The optional
 GammaLoop backend is enabled with `--build-arg WITH_GAMMALOOP=1`.
 On UBELIX, submit the build to a CPU compute node with:
 

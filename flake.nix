@@ -139,21 +139,29 @@
           doInstallCargoArtifacts = false;
         });
 
+        # GammaBoard's process SDK compiles its sibling Rust SDK into
+        # gammaboard_process._native with Maturin, using its own Cargo.lock.
         gammaboard-process = python.pkgs.buildPythonPackage {
           pname = "gammaboard-process";
           version = (builtins.fromTOML (builtins.readFile "${gammaboard-src}/process_api/python/pyproject.toml")).project.version;
-          src = "${gammaboard-src}/process_api/python";
+          src = "${gammaboard-src}/process_api";
+          cargoRoot = "python";
+          buildAndTestSubdir = "python";
           pyproject = true;
 
-          nativeBuildInputs = with python.pkgs; [
-            setuptools
-            wheel
+          cargoDeps = pkgs.rustPlatform.importCargoLock {
+            lockFile = "${gammaboard-src}/process_api/python/Cargo.lock";
+          };
+          nativeBuildInputs = with pkgs.rustPlatform; [
+            cargoSetupHook
+            maturinBuildHook
           ];
 
           propagatedBuildInputs = with python.pkgs; [
             numpy
           ];
 
+          pythonImportsCheck = [ "gammaboard_process._native" ];
           doCheck = false;
         };
 
@@ -303,13 +311,16 @@
           '';
         runtime = mkRuntime false;
         runtime-gammaloop = mkRuntime true;
-        mkDevShell = withGammaloop: pkgs.mkShell ({
-          packages = [ python (mkDevelopVenv withGammaloop) pkgs.uv pkgs.git pkgs.stdenv.cc ]
+        # Editable installs build GammaBoard's process SDK from source, so both
+        # shells supply Cargo/rustc; only the GammaLoop shell adds native tools.
+        mkDevShell = withGammaloop: pkgs.mkShell {
+          packages = [ python (mkDevelopVenv withGammaloop) pkgs.uv pkgs.git pkgs.stdenv.cc pkgs.cargo pkgs.rustc ]
             ++ lib.optionals withGammaloop [
-              pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.rust-analyzer maturin pkgs.pkg-config pkgs.m4
+              pkgs.rustfmt pkgs.rust-analyzer maturin pkgs.pkg-config pkgs.m4
             ];
           shellHook = runtimeEnvironment withGammaloop;
-        } // lib.optionalAttrs withGammaloop { "${cargoLinkerVar}" = cc; });
+          "${cargoLinkerVar}" = cc;
+        };
       in
       {
         packages = {

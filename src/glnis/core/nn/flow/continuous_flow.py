@@ -290,7 +290,12 @@ class Flow(nn.Module, Distribution, BuildFromKind):
         """
         z, jac = self.transform(x, c, False)
         inside = ((z >= 0) & (z <= 1)).all(dim=1)
-        return torch.where(inside, jac, -torch.inf)
+        # Outside the support the density is zero. A finite point that the networks
+        # map to a nonfinite latent coordinate has no known density: report NaN
+        # rather than zero, which a defensive mixture would turn into a valid floor.
+        outside = (((z < 0) | (z > 1)) & torch.isfinite(z)).any(dim=1)
+        failed = ~inside & ~outside & torch.isfinite(x).all(dim=1)
+        return torch.where(failed, torch.nan, torch.where(inside, jac, -torch.inf))
 
     def prob(
         self,
